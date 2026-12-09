@@ -19,6 +19,8 @@ without reading logs. The history outlives `gc`: see the
 are `td[data-cell="repository"]`, `td[data-cell="started"]`, `td[data-cell="duration"]`,
 `td[data-cell="tokens"]`, and `td[data-cell="status"]`.
 
+**Run page** — `/runs/<number>`: one run on a page of its own, with its details in `#run-panel`.
+
 **Runs panel** — `#runs-panel`: the part of the runs page that holds the table in `#runs` and the
 "No runs yet" text.
 
@@ -51,6 +53,8 @@ HISTORY-1.2.3. A run of a repository that was disconnected stays on the page.
 
 HISTORY-1.2.4. Two runs of one repository working at the same time have a row each.
 
+HISTORY-1.2.5. The repository cell links to the run page of its row: `a[href="/runs/<number>"]`.
+
 #### HISTORY-1.3. The status
 
 HISTORY-1.3.1. The status of a running run is "running".
@@ -64,8 +68,7 @@ HISTORY-1.3.4. The status of a run with the outcome "failed" is "failed".
 
 HISTORY-1.3.5. The status of a run with the outcome "timed out" is "timed out".
 
-HISTORY-1.3.6. The page shows no reason for a failure. The
-[open pull requests contract](open-pull-requests.md) puts the reason in the log.
+HISTORY-1.3.6. The runs page shows no reason for a failure: the run page does (HISTORY-4.2).
 
 HISTORY-1.3.7. The status of a run with the outcome "interrupted" is "interrupted".
 
@@ -161,5 +164,52 @@ HISTORY-3.3.2. On each signal, the page fires `runs-changed` on `body`.
 HISTORY-3.3.3. Each time the stream connects, including when the browser reconnects it by itself,
 the page also fires `runs-changed`, so a phone that slept catches up at once.
 
-HISTORY-3.3.4. Only the runs page and the pull requests page open the stream: the repositories page
-does not.
+HISTORY-3.3.4. Only the runs page, the run page, and the pull requests page open the stream: the
+repositories page does not.
+
+### HISTORY-4. The run page
+
+#### HISTORY-4.1. The page
+
+HISTORY-4.1.1. The run page of a run in the journal answers 200, includes the shared interface head
+`ui.Head`, has "Run #<number>" in `h1`, and links to `/runs` as "Runs". Opening it writes no facts.
+
+HISTORY-4.1.2. The run page of a number with no run answers 404 with the text "No such run".
+
+HISTORY-4.1.3. `#run-details` has a `[data-detail]` row for each of: `status`, the status as the runs
+page shows it (HISTORY-1.3); `repository`; `started`, as HISTORY-1.2.2; `finished`, the end in the
+same form, only for a finished run other than "interrupted"; and `duration`, as HISTORY-1.4.
+
+HISTORY-4.1.4. A finished run with tokens has the rows `input`, `cached`, and `output`, each the
+count in full with a comma every three digits: `1214346` reads "1,214,346". A running run, or a
+finished one with no tokens, has none of them.
+
+#### HISTORY-4.2. How it ended
+
+HISTORY-4.2.1. A run with the outcome "PR" has the row `pr` with the link "PR #<number>" to the PR,
+as HISTORY-1.3.2.
+
+HISTORY-4.2.2. A run with the outcome "failed" shows its reason (OPEN-2.4.5) in `pre[data-reason]`,
+as it is. One with no reason, written before reasons were kept, shows "No reason was kept for
+this run."
+
+HISTORY-4.2.3. A run with the outcome "no PR" shows its explanation in `pre[data-reason]`, as it is,
+when it has one.
+
+HISTORY-4.2.4. A run with the outcome "timed out" says in `p[data-reason]` "The run reached the run
+limit and was stopped."; one with the outcome "interrupted", "gc stopped while the run was
+working." Under it, `pre[data-reason]` holds the reason the stopped agent gave (OPEN-2.4.5), when
+there is one.
+
+HISTORY-4.2.5. A running run, and a run with the outcome "PR", show no `[data-reason]`. Reasons
+and explanations are text: markup in them is shown, not run.
+
+#### HISTORY-4.3. Live updates
+
+HISTORY-4.3.1. `GET /runs/<number>/panel` answers 200 with `#run-panel` alone, without `ui.Head`,
+and writes no facts. On the page and in that answer, the panel has
+`hx-get="/runs/<number>/panel"`, `hx-trigger="runs-changed from:body, every 60s"`, and
+`hx-swap="outerHTML"`.
+
+HISTORY-4.3.2. The run page opens the event stream and fires `runs-changed` as the runs page does
+(HISTORY-3.3).

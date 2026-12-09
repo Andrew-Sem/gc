@@ -10,6 +10,9 @@ is.
 
 HTML lives in `.templ` files. Pages include `ui.Head`; interface-wide decisions live in `ui`.
 
+Interactive elements come from ui-sdk web components, vendored in `ui/static/ui-sdk` with no npm
+package. Follow the `ui-sdk` skill; its docs for this setup are https://ui-sdk.dev/web.md.
+
 Reach the outside world only through `contract.Dependencies`; every GitHub request goes through
 `contract.GitHub.Transport`. Leave no goroutines running after a request.
 

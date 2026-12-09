@@ -20,8 +20,9 @@ type Scenario struct {
 	streams []*openStream
 
 	requests []timedRequest
-	admin    contract.Credentials
-	baseURL  string
+	vault    *memoryVault
+	browser  browser
+	openAI   *fakeOpenAI
 }
 
 type timedRequest struct {
@@ -39,7 +40,7 @@ func At(moment string) time.Time {
 }
 
 func newScenario(core *spec.Scenario[contract.Fact]) *Scenario {
-	return &Scenario{Scenario: core, github: newFakeGitHub(), agent: &fakeAgent{}, admin: operator}
+	return &Scenario{Scenario: core, github: newFakeGitHub(), agent: &fakeAgent{}, vault: newSetUpVault(), openAI: &fakeOpenAI{}}
 }
 
 func (s *Scenario) Covers(ids ...string) *Scenario {
@@ -57,11 +58,6 @@ func (s *Scenario) GivenRequest(r spec.Request) *Scenario {
 	return s
 }
 
-func (s *Scenario) GivenDefaultBaseURL(url string) *Scenario {
-	s.baseURL = url
-	return s
-}
-
 func (s *Scenario) GivenFactWrittenAt(clock string, fact contract.Fact) *Scenario {
 	s.requests = append(s.requests, timedRequest{clock: clock, fact: fact})
 	return s
@@ -76,8 +72,32 @@ func (s *Scenario) AgentGotTasks(tasks ...contract.AgentTask) func() spec.Proble
 	}
 }
 
-func (s *Scenario) GivenNoAdminLogin() *Scenario {
-	s.admin = contract.Credentials{}
+// GivenFirstStart is a gc started for the first time: nothing is set up.
+func (s *Scenario) GivenFirstStart() *Scenario {
+	s.vault.values = map[string]string{}
+	return s
+}
+
+func (s *Scenario) GivenNoGitHubApp() *Scenario {
+	s.vault.values = without(s.vault.values, appSecrets)
+	return s
+}
+
+// GivenAppNotInstalled is an app gc has not seen installed yet.
+func (s *Scenario) GivenAppNotInstalled() *Scenario {
+	s.vault.values = without(s.vault.values, []string{contract.SecretAppInstalled})
+	return s
+}
+
+// GivenGitHubListsInstallation is GitHub listing an installation of the app, which reaches the
+// repositories GitHub sees.
+func (s *Scenario) GivenGitHubListsInstallation() *Scenario {
+	s.github.given(func(g *fakeGitHub) { g.installed = true })
+	return s
+}
+
+func (s *Scenario) GivenNoOpenAIKey() *Scenario {
+	s.vault.values = without(s.vault.values, openAISecrets)
 	return s
 }
 

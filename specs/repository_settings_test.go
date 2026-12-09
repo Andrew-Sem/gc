@@ -16,6 +16,7 @@ import (
 const settingsPanel = `#settings-panel[hx-target="#settings-panel"][hx-swap="outerHTML"]:has(form[hx-post="/repositories/acme/api/settings"])`
 
 func TestRepositorySettings(t *testing.T) {
+	t.Parallel()
 	at := func(clock string) time.Time { return extensions.At("2000-01-01 " + clock) }
 	f := extensions.NewFeature(t, "repository-settings.md")
 	connected := contract.RepositoryConnected{FullName: "acme/api"}
@@ -341,7 +342,9 @@ func TestRepositorySettings(t *testing.T) {
 			Then("the checkbox is there and not checked").
 			ExpectStatus(http.StatusOK).
 			ExpectFacts().
-			ExpectText(`#settings-panel label:has(input[type="checkbox"][name="report_in_description"])`, "Put the report in the PR description, not in a file").
+			ExpectElement(`#settings-panel input[type="checkbox"][name="report_in_description"]#setting-report`).
+			ExpectText(`#settings-panel label[for="setting-report"]`, "Report in the PR description").
+			ExpectText(`#setting-report-hint`, "Instead of a report file in the PR.").
 			ExpectNoElement(`#settings-panel input[name="report_in_description"][checked]`)
 	})
 

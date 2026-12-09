@@ -2,6 +2,7 @@ package extensions
 
 import (
 	"github.com/Andrew-Sem/gc/specs/contract"
+	"io"
 
 	"context"
 	"crypto"
@@ -22,8 +23,10 @@ import (
 )
 
 const (
-	movedRepositoryPath  = "/repositories/42"
-	fakeGitHubURL        = "http://127.0.0.1:9"
+	movedRepositoryPath = "/repositories/42"
+	fakeGitHubURL       = "http://127.0.0.1:9"
+	// FakeGitHubSite is where the operator goes to create and install the app in a scenario.
+	FakeGitHubSite       = "https://github.example.test"
 	fakeGitHubToken      = "spec-github-token"
 	fakeAppID            = "4242"
 	fakeInstallationPath = "/app/installations/7/access_tokens"
@@ -51,6 +54,8 @@ type fakeGitHub struct {
 	created       []createdPR
 	quotesToken   string
 	dropsFor      string
+	// installed makes GitHub list an installation of the app, which reaches the repositories in sees.
+	installed bool
 
 	pulls            map[string]PullOnGitHub
 	required         []string
@@ -64,6 +69,10 @@ type fakeGitHub struct {
 
 	checkRuns           map[string][]contract.CheckRun
 	checkRunsBeyondPage map[string]bool
+
+	manifests       []string
+	manifestStatus  int
+	manifestPartial bool
 }
 
 var fakeAppKey = sync.OnceValue(func() *rsa.PrivateKey {
@@ -179,6 +188,12 @@ func (g *fakeGitHub) given(change func(*fakeGitHub)) {
 }
 
 func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/openai/") {
+		resp, _ := (&fakeOpenAI{}).RoundTrip(r)
+		w.WriteHeader(resp.StatusCode)
+		io.Copy(w, resp.Body)
+		return
+	}
 	fullName, aboutRepository := askedAbout(r.URL.Path)
 	g.mu.Lock()
 	if aboutRepository {
@@ -186,6 +201,7 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	sees := slices.Contains(g.sees, fullName)
 	doesNotAnswer, rejectsToken, answer, hangs, echoesToken, moves, createsPR := g.doesNotAnswer, g.rejectsToken, g.answer, g.hangs, g.echoesToken, g.moves, g.createsPR
+	listsInstallation, seen := g.installed, slices.Clone(g.sees)
 	quotesToken, dropsFor, createsAfter := g.quotesToken, g.dropsFor, g.createsAfter
 	g.mu.Unlock()
 
@@ -205,6 +221,10 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 
 	auth := r.Header.Get("Authorization")
 	w.Header().Set("Content-Type", "application/json")
+	if code, found := strings.CutPrefix(r.URL.Path, "/app-manifests/"); found && r.Method == http.MethodPost {
+		g.convertManifest(w, strings.TrimSuffix(code, "/conversions"))
+		return
+	}
 	fail := func(status int, message string) {
 		w.WriteHeader(status)
 		if echoesToken {
@@ -227,6 +247,21 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusNotFound, "Not Found")
 	case rejectsToken:
 		fail(http.StatusUnauthorized, "Bad credentials")
+	case r.Method == http.MethodGet && r.URL.Path == "/app/installations":
+		switch {
+		case !validAppToken(auth):
+			fail(http.StatusUnauthorized, "A JSON web token could not be decoded")
+		case listsInstallation:
+			fmt.Fprint(w, `[{"id":7}]`)
+		default:
+			fmt.Fprint(w, `[]`)
+		}
+	case r.Method == http.MethodGet && r.URL.Path == "/installation/repositories" && auth == "Bearer "+fakeGitHubToken:
+		var repositories []string
+		for _, name := range seen {
+			repositories = append(repositories, fmt.Sprintf(`{"full_name":%q}`, name))
+		}
+		fmt.Fprintf(w, `{"total_count":%d,"repositories":[%s]}`, len(repositories), strings.Join(repositories, ","))
 	case strings.HasSuffix(r.URL.Path, "/installation") || strings.HasPrefix(r.URL.Path, "/app/"):
 		g.serveApp(w, r, fail, validAppToken(auth), sees || createsPR != 0 || g.hasPulls())
 	case auth != "Bearer "+fakeGitHubToken:
@@ -346,4 +381,35 @@ func (p githubWaited) String() string {
 func canonicalCasing(fullName string) string {
 	owner, name, _ := strings.Cut(fullName, "/")
 	return strings.ToUpper(owner[:1]) + owner[1:] + "/" + strings.ToUpper(name[:1]) + name[1:]
+}
+
+// The app GitHub creates for a manifest in a scenario.
+const (
+	CreatedAppID      = "9001"
+	CreatedAppSlug    = "gc-for-acme"
+	createdAppWebhook = "spec-created-webhook-secret"
+)
+
+func (g *fakeGitHub) convertManifest(w http.ResponseWriter, code string) {
+	g.mu.Lock()
+	g.manifests = append(g.manifests, code)
+	status, partial := g.manifestStatus, g.manifestPartial
+	g.mu.Unlock()
+	if status != 0 {
+		w.WriteHeader(status)
+		fmt.Fprint(w, `{"message":"Validation Failed"}`)
+		return
+	}
+	answer := map[string]any{"id": 9001, "slug": CreatedAppSlug, "pem": fakeAppKeyPEM(), "webhook_secret": createdAppWebhook}
+	if partial {
+		delete(answer, "pem")
+	}
+	w.WriteHeader(http.StatusCreated)
+	json.NewEncoder(w).Encode(answer)
+}
+
+func (g *fakeGitHub) manifestsSoFar() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.manifests)
 }

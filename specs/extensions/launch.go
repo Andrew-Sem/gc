@@ -12,14 +12,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
-	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Andrew-Sem/gc/framework/spec"
+	"github.com/Andrew-Sem/gc/internal/app"
 )
 
 const (
@@ -39,6 +39,7 @@ type Launch struct {
 	taken   bool
 	request *spec.Request
 	waitRun bool
+	login   []string
 	pause   time.Duration
 
 	whenCalls     int
@@ -80,22 +81,29 @@ func freeAddress() string {
 func (f *Feature) RunLaunch(name string, describe func(*Launch)) {
 	f.t.Helper()
 	binary := f.gcBinary()
-	f.core.RunCustom(name, func() spec.Custom {
+	f.core.RunCustomParallel(name, func() spec.Custom {
 		l := newLaunch(binary)
 		describe(l)
 		return l
 	})
 }
 
+const runAsGC = "GC_SPEC_RUN_AS_GC"
+
+// gcBinary is the spec binary itself: started with runAsGC set, it runs gc's main instead of the
+// tests, so no separate build of gc is needed. The spec package's TestMain calls RunAsGCIfAsked.
 func (f *Feature) gcBinary() string {
-	if f.binary == "" {
-		path := filepath.Join(f.t.TempDir(), "gc")
-		if out, err := exec.Command("go", "build", "-o", path, gcPackage).CombinedOutput(); err != nil {
-			f.t.Fatalf("cannot build %s: %v\n%s", gcPackage, err, out)
-		}
-		f.binary = path
+	return os.Args[0]
+}
+
+// RunAsGCIfAsked runs gc and exits when the spec binary was started as gc.
+func RunAsGCIfAsked() {
+	if os.Getenv(runAsGC) == "" {
+		return
 	}
-	return f.binary
+	os.Unsetenv(runAsGC)
+	app.Main()
+	os.Exit(0)
 }
 
 func (l *Launch) Covers(ids ...string) *Launch {
@@ -164,6 +172,14 @@ func (l *Launch) When(r spec.Request) *Launch {
 	return l
 }
 
+// WhenLoginSavedWithTheCode saves the login with the setup code gc printed when it started.
+func (l *Launch) WhenLoginSavedWithTheCode(user, password string) *Launch {
+	l.login = []string{user, password}
+	return l.When(spec.Post("/setup/login"))
+}
+
+var printedSetupCode = regexp.MustCompile(`enter the code ([A-Z0-9]{4}-[A-Z0-9]{4})`)
+
 func (l *Launch) Then(description string) *Launch {
 	return l
 }
@@ -211,25 +227,8 @@ func (l *Launch) WebhookSecret() string {
 	return fakeWebhookSecret
 }
 
-func (l *Launch) keyFile() string {
-	path := filepath.Join(l.dir, "gc-app.pem")
-	if _, err := os.Stat(path); err == nil {
-		return path
-	}
-	block := &pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(fakeAppKey())}
-	if err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600); err != nil {
-		panic(err)
-	}
-	return path
-}
-
-func (l *Launch) PrivateKeyFile() string {
-	return l.keyFile()
-}
-
 func (l *Launch) PrivateKeyText() string {
-	block := &pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(fakeAppKey())}
-	return strings.Split(string(pem.EncodeToMemory(block)), "\n")[2]
+	return AppKeyLine()
 }
 
 func (l *Launch) GitHubToken() string {
@@ -269,19 +268,16 @@ func (l *Launch) shapeProblems() []spec.Problem {
 
 func (l *Launch) environ() []string {
 	env := map[string]string{
-		"GC_ADDR":                     l.addr,
-		"GC_ADMIN_USER":               fakeAdminUser,
-		"GC_ADMIN_PASSWORD":           fakeAdminPassword,
-		"GC_DB":                       l.path,
-		"GC_WEBHOOK_SECRET":           fakeWebhookSecret,
-		"GITHUB_API_URL":              l.apiURL,
-		"GITHUB_APP_ID":               fakeAppID,
-		"GITHUB_APP_PRIVATE_KEY_FILE": l.keyFile(),
-		"HTTPS_PROXY":                 l.proxy.server.URL,
-		"HTTP_PROXY":                  l.proxy.server.URL,
-		"NO_PROXY":                    "",
-		"OPENAI_API_KEY":              fakeOpenAIKey,
-		"no_proxy":                    "",
+		"GC_ADDR":        l.addr,
+		"GC_DB":          l.path,
+		"GC_MASTER_KEY":  fakeMasterKey,
+		"GITHUB_API_URL": l.apiURL,
+		"GITHUB_URL":     FakeGitHubSite,
+		"OPENAI_API_URL": l.apiURL + "/openai/v1",
+		"HTTPS_PROXY":    l.proxy.server.URL,
+		"HTTP_PROXY":     l.proxy.server.URL,
+		"NO_PROXY":       "",
+		"no_proxy":       "",
 	}
 	maps.Copy(env, l.env)
 	var result []string
@@ -363,7 +359,7 @@ func (l *Launch) Run() []spec.Problem {
 					problems = append(problems, launchProblem(fmt.Sprintf("cannot send the earlier request: %v", err)))
 				}
 			}
-			problems = append(problems, l.send()...)
+			problems = append(problems, l.send(output)...)
 			if l.waitRun {
 				problems = append(problems, l.waitRunEnd()...)
 			}
@@ -431,8 +427,16 @@ func waitServing(addr string, exited <-chan error) (ready, running bool) {
 	return false, true
 }
 
-func (l *Launch) send() []spec.Problem {
-	req, err := l.request.HTTPRequest("http://" + l.addr)
+func (l *Launch) send(output *lockedBuffer) []spec.Problem {
+	request := *l.request
+	if l.login != nil {
+		code := printedSetupCode.FindStringSubmatch(output.String())
+		if code == nil {
+			return []spec.Problem{launchProblem(fmt.Sprintf("expected a setup code in the output, got %q", output.String()))}
+		}
+		request = spec.Post("/setup/login").WithForm("code", code[1]).WithForm("user", l.login[0]).WithForm("password", l.login[1])
+	}
+	req, err := request.HTTPRequest("http://" + l.addr)
 	if err != nil {
 		return []spec.Problem{launchProblem(fmt.Sprintf("cannot build the request: %v", err))}
 	}

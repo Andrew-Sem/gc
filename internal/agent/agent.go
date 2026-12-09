@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/url"
 	"os"
@@ -124,14 +125,93 @@ type checkout struct {
 type Codex struct {
 	Binary  string
 	Environ []string
-	GitHub  contract.GitHub
+	// GitHub is where the API is; the app's ID and key, like the OpenAI key, come from Vault.
+	GitHub contract.GitHub
+	Vault  contract.Vault
+	// Git and Processes reach git and the Codex binary; nil means the real ones.
+	Git       Git
+	Processes Processes
 
-	tokens *[]string
+	tokens    *[]string
+	openAIKey string
+}
+
+// ErrSetupNotFinished is the failure of a run without the OpenAI key or the GitHub App.
+var ErrSetupNotFinished = errors.New("setup is not finished")
+
+// Git runs one git command in dir and returns what it printed.
+type Git interface {
+	Run(ctx context.Context, dir string, env []string, args ...string) (stdout, stderr string, err error)
+}
+
+// Process is one start of the Codex binary.
+type Process struct {
+	Path   string
+	Args   []string
+	Dir    string
+	Env    []string
+	Stdout io.Writer
+	Stderr io.Writer
+}
+
+// ErrNotStarted is what Processes returns when the process could not start at all.
+var ErrNotStarted = errors.New("cannot start the agent")
+
+// Processes runs a process to its end. Stopping ctx ends the process and everything it started.
+type Processes interface {
+	Run(ctx context.Context, p Process) error
+}
+
+func (c Codex) gitRunner() Git {
+	if c.Git != nil {
+		return c.Git
+	}
+	return realGit{}
+}
+
+func (c Codex) processes() Processes {
+	if c.Processes != nil {
+		return c.Processes
+	}
+	return realProcesses{}
+}
+
+type realGit struct{}
+
+func (realGit) Run(ctx context.Context, dir string, env []string, args ...string) (string, string, error) {
+	var stdout, stderr bytes.Buffer
+	err := realProcesses{}.Run(ctx, Process{Path: "git", Args: args, Dir: dir, Env: env, Stdout: &stdout, Stderr: &stderr})
+	return stdout.String(), stderr.String(), err
+}
+
+type realProcesses struct{}
+
+func (realProcesses) Run(ctx context.Context, p Process) error {
+	cmd := exec.CommandContext(ctx, p.Path, p.Args...)
+	cmd.Dir = p.Dir
+	cmd.Env = p.Env
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = killDelay
+	cmd.Stdout = p.Stdout
+	cmd.Stderr = p.Stderr
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("%w: %w", ErrNotStarted, err)
+	}
+	defer syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	return cmd.Wait()
 }
 
 func (c Codex) Work(ctx context.Context, task contract.AgentTask) (contract.AgentResult, error) {
 	repository := task.Repository
 	c.tokens = &[]string{}
+	c.openAIKey = c.Vault.Secret(contract.SecretOpenAIKey)
+	c.GitHub.AppID = c.Vault.Secret(contract.SecretAppID)
+	key, err := github.ParsePrivateKey(c.Vault.Secret(contract.SecretAppKey))
+	if c.openAIKey == "" || c.GitHub.AppID == "" || err != nil {
+		return contract.AgentResult{}, ErrSetupNotFinished
+	}
+	c.GitHub.PrivateKey = key
 	client := github.New(c.GitHub)
 	token, err := client.Token(ctx, repository)
 	if err != nil {
@@ -288,27 +368,43 @@ func (c Codex) runCodex(ctx context.Context, baseURL, workingCopy, home, tempora
 	}
 	args = append(args, "--output-schema", schema, "--output-last-message", answerFile, prompt)
 
-	cmd := exec.CommandContext(ctx, c.Binary, args...)
-	cmd.Dir = workingCopy
-	cmd.Env = append(c.passedEnv(), "CODEX_HOME="+home, "TMPDIR="+temporary, "CODEX_API_KEY="+c.env("OPENAI_API_KEY"))
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = killDelay
 	output := &tail{limit: reasonWindow}
-	cmd.Stderr = output
-	events := &usageCounter{}
-	cmd.Stdout = events
-	if err := cmd.Start(); err != nil {
-		return contract.TokenUsage{}, fmt.Errorf("cannot start the agent: %w", err)
-	}
-	defer syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	err := cmd.Wait()
+	working, giveUp := context.WithCancel(ctx)
+	defer giveUp()
+	events := &usageCounter{giveUp: giveUp}
+	err := c.processes().Run(working, Process{
+		Path:   c.Binary,
+		Args:   args,
+		Dir:    workingCopy,
+		Env:    append(c.passedEnv(), "CODEX_HOME="+home, "TMPDIR="+temporary, "CODEX_API_KEY="+c.openAIKey),
+		Stdout: events,
+		Stderr: output,
+	})
 	events.flush()
+	if errors.Is(err, ErrNotStarted) {
+		return contract.TokenUsage{}, err
+	}
+	if events.refused {
+		return events.usage, fmt.Errorf("the agent failed: %s", c.reason(events.lastError))
+	}
+	if err != nil && ctx.Err() != nil {
+		if events.lastError != "" {
+			return events.usage, fmt.Errorf("%w: %s", ErrStopped, c.reason(events.lastError))
+		}
+		return events.usage, ErrStopped
+	}
 	if err != nil {
-		return events.usage, fmt.Errorf("the agent failed: %w: %s", err, c.reason(output.String()))
+		detail := c.reason(output.String())
+		if events.lastError != "" {
+			detail = c.reason(events.lastError)
+		}
+		return events.usage, fmt.Errorf("the agent failed: %w: %s", err, detail)
 	}
 	return events.usage, nil
 }
+
+// ErrStopped is a run stopped before Codex finished: by gc's stop or by the run limit.
+var ErrStopped = errors.New("the agent was stopped")
 
 func (c Codex) reason(output string) string {
 	output = c.withoutSecrets(output)
@@ -322,11 +418,21 @@ func (c Codex) reason(output string) string {
 	return output
 }
 
+// usageCounter reads Codex's events as they come: the tokens of each finished turn, and the
+// message of the last error Codex reported while it worked, such as a refused request it retries.
 type usageCounter struct {
-	line     []byte
-	overflow bool
-	usage    contract.TokenUsage
+	line      []byte
+	overflow  bool
+	usage     contract.TokenUsage
+	lastError string
+	// giveUp stops Codex once its requests end with a client error, which retrying cannot fix.
+	giveUp  func()
+	refused bool
 }
+
+// refusal is how Codex says its requests ended with a client error, such as 429 when the quota
+// is used up or 401 for a key the API does not take, after it retried them.
+var refusal = regexp.MustCompile(`last status: 4\d\d\b`)
 
 func (u *usageCounter) Write(p []byte) (int, error) {
 	for _, b := range p {
@@ -352,14 +458,26 @@ func (u *usageCounter) flush() {
 
 func (u *usageCounter) count(line []byte) {
 	var event struct {
-		Type  string `json:"type"`
-		Usage struct {
+		Type    string `json:"type"`
+		Message string `json:"message"`
+		Usage   struct {
 			Input  int `json:"input_tokens"`
 			Cached int `json:"cached_input_tokens"`
 			Output int `json:"output_tokens"`
 		} `json:"usage"`
 	}
-	if json.Unmarshal(line, &event) != nil || event.Type != "turn.completed" {
+	if json.Unmarshal(line, &event) != nil {
+		return
+	}
+	if event.Type == "error" && event.Message != "" {
+		u.lastError = event.Message
+		if refusal.MatchString(event.Message) && u.giveUp != nil {
+			u.refused = true
+			u.giveUp()
+		}
+		return
+	}
+	if event.Type != "turn.completed" {
 		return
 	}
 	u.usage.Input += event.Usage.Input
@@ -533,18 +651,12 @@ func (c Codex) git(ctx context.Context, where checkout, extraEnv []string, args 
 	if where.gitDir != "" {
 		options = append(options, "--git-dir="+where.gitDir, "--work-tree="+where.dir)
 	}
-	cmd := exec.CommandContext(ctx, "git", append(options, args...)...)
-	cmd.Dir = where.dir
-	cmd.Env = append(c.passedEnv(), "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
-	cmd.Env = append(cmd.Env, extraEnv...)
-	cmd.WaitDelay = killDelay
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("git %s: %w: %s", args[0], err, c.withoutSecrets(strings.TrimSpace(stderr.String())))
+	env := append(c.passedEnv(), "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	stdout, stderr, err := c.gitRunner().Run(ctx, where.dir, append(env, extraEnv...), append(options, args...)...)
+	if err != nil {
+		return "", fmt.Errorf("git %s: %w: %s", args[0], err, c.withoutSecrets(strings.TrimSpace(stderr)))
 	}
-	return strings.TrimSpace(stdout.String()), nil
+	return strings.TrimSpace(stdout), nil
 }
 
 func authenticatedGitEnv(cloneURL, token string) ([]string, error) {
@@ -561,7 +673,7 @@ func authenticatedGitEnv(cloneURL, token string) ([]string, error) {
 }
 
 func (c Codex) withoutSecrets(text string) string {
-	secrets := []string{c.env("OPENAI_API_KEY")}
+	secrets := []string{c.openAIKey}
 	if c.tokens != nil {
 		secrets = append(secrets, *c.tokens...)
 	}
@@ -571,15 +683,6 @@ func (c Codex) withoutSecrets(text string) string {
 		}
 	}
 	return text
-}
-
-func (c Codex) env(name string) string {
-	for _, pair := range c.Environ {
-		if key, value, _ := strings.Cut(pair, "="); key == name {
-			return value
-		}
-	}
-	return ""
 }
 
 func (c Codex) passedEnv() []string {

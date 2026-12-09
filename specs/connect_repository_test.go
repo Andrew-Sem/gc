@@ -13,6 +13,7 @@ import (
 )
 
 func TestConnectRepository(t *testing.T) {
+	t.Parallel()
 	f := extensions.NewFeature(t, "connect-repository.md")
 	f.Run("repositories page shows the connect form", func(s *extensions.Scenario) {
 		s.Covers("REPO-1.1.1").
@@ -25,15 +26,70 @@ func TestConnectRepository(t *testing.T) {
 			ExpectElement(`#repositories-panel[hx-target="#repositories-panel"][hx-swap="outerHTML"] form`)
 	})
 
+	f.Run("the connect field suggests repositories", func(s *extensions.Scenario) {
+		s.Covers("REPO-1.1.3").
+			When(spec.Get("/repositories")).
+			Then("the field is tied to a list that loads with the page").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts().
+			ExpectElement(`form[hx-post="/repositories"] input[name="repo"][list="repository-options"]`).
+			ExpectElement(`datalist#repository-options[hx-get="/repositories/options"][hx-trigger="load"][hx-target="this"][hx-swap="outerHTML"]`)
+	})
+
+	f.Run("suggest the repositories the app reaches", func(s *extensions.Scenario) {
+		s.Given(contract.RepositoryConnected{FullName: "acme/api"}).
+			GivenGitHubListsInstallation().
+			GivenGitHubSees("acme/web", "acme/api", "acme/app").
+			Covers("REPO-1.1.3").
+			When(spec.Get("/repositories/options").WithHeader("HX-Request", "true")).
+			Then("the list has the repositories not connected yet, by name").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts().
+			ExpectElementCount(`datalist#repository-options option`, 2).
+			ExpectElement(`datalist#repository-options option:nth-child(1)[value="acme/app"]`).
+			ExpectElement(`datalist#repository-options option:nth-child(2)[value="acme/web"]`)
+	})
+
+	f.Run("suggest nothing when GitHub fails", func(s *extensions.Scenario) {
+		s.GivenGitHubAnswers(http.StatusInternalServerError).
+			Covers("REPO-1.1.3").
+			When(spec.Get("/repositories/options").WithHeader("HX-Request", "true")).
+			Then("the list is empty and the field still takes any name").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts().
+			ExpectElement(`datalist#repository-options`).
+			ExpectNoElement(`datalist#repository-options option`)
+	})
+
 	f.Run("repositories page uses the shared interface head", func(s *extensions.Scenario) {
 		s.Covers("REPO-1.1.2").
 			When(spec.Get("/repositories")).
-			Then("htmx and its response rules come from ui").
+			Then("htmx, its response rules, the stylesheet, and ui-sdk come from ui").
 			ExpectStatus(http.StatusOK).
 			ExpectFacts().
 			ExpectElement(`meta[name="htmx-config"][content='`+ui.HTMXConfig+`']`).
 			ExpectElementCount(`meta[name="htmx-config"]`, 1).
-			ExpectElement(`script[src="` + ui.HTMXPath + `"]`)
+			ExpectElement(`script[src="` + ui.HTMXPath + `"]`).
+			ExpectElement(`link[rel="stylesheet"][href="` + ui.StylesPath + `"]`).
+			ExpectElement(`script[type="module"][src="` + ui.UISDKPath + `"]`)
+	})
+
+	f.Run("the stylesheet is served from ui", func(s *extensions.Scenario) {
+		s.Covers("REPO-1.1.2").
+			When(spec.Get(ui.StylesPath)).
+			Then("the shared stylesheet is served").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts().
+			ExpectBodyContaining("tailwindcss")
+	})
+
+	f.Run("ui-sdk is served from ui", func(s *extensions.Scenario) {
+		s.Covers("REPO-1.1.2").
+			When(spec.Get(ui.UISDKPath)).
+			Then("the ui-sdk loader is served").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts().
+			ExpectBodyContaining("customElements")
 	})
 
 	f.Run("htmx is served from ui", func(s *extensions.Scenario) {
@@ -261,7 +317,7 @@ func TestConnectRepository(t *testing.T) {
 			ExpectElement(extensions.UpdatedBlock).
 			ExpectNoElement(extensions.WholePage).
 			ExpectElement(`#repositories-panel li[data-repository="acme/web"]`).
-			ExpectText(`#repositories-panel [role="alert"]`, "GitHub rejected the app. Check GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY_FILE.").
+			ExpectText(`#repositories-panel [role="alert"]`, "GitHub rejected the app. Check the GitHub App in setup.").
 			Expect(s.GitHubAsked("acme/api"))
 	})
 

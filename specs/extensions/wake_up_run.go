@@ -26,14 +26,15 @@ const (
 )
 
 type WakeUpRun struct {
-	covers    []string
-	github    *fakeGitHub
-	agent     contract.Agent
-	realAgent bool
-	whens     int
-	outcome   contract.Outcome
-	logged    []string
-	notLogged []string
+	covers      []string
+	github      *fakeGitHub
+	agent       contract.Agent
+	realAgent   bool
+	whens       int
+	outcome     contract.Outcome
+	logged      []string
+	notLogged   []string
+	notInReason []string
 }
 
 type reasonAgent struct {
@@ -112,6 +113,12 @@ func (w *WakeUpRun) ExpectLogWithout(texts ...string) *WakeUpRun {
 	return w
 }
 
+// ExpectReasonWithout checks that the reason of the failed run has none of texts.
+func (w *WakeUpRun) ExpectReasonWithout(texts ...string) *WakeUpRun {
+	w.notInReason = append(w.notInReason, texts...)
+	return w
+}
+
 func (w *WakeUpRun) GitHubToken() string {
 	return fakeGitHubToken
 }
@@ -122,7 +129,8 @@ func (w *WakeUpRun) Run() []spec.Problem {
 	}
 	api := w.github.listen()
 	defer w.github.server.Close()
-	github := contract.GitHub{APIURL: api, AppID: fakeAppID, PrivateKey: fakeAppKey()}
+	github := contract.GitHub{APIURL: api}
+	vault := newSetUpVault()
 	dir, err := os.MkdirTemp("", "gc-wake-up-")
 	if err != nil {
 		return []spec.Problem{launchProblem(fmt.Sprintf("cannot create a folder: %v", err))}
@@ -130,11 +138,11 @@ func (w *WakeUpRun) Run() []spec.Problem {
 	defer os.RemoveAll(dir)
 	worker := w.agent
 	if w.realAgent {
-		worker = agent.Codex{Binary: "/nonexistent/codex", Environ: []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "TMPDIR=" + dir}, GitHub: github}
+		worker = agent.Codex{Binary: "/nonexistent/codex", Environ: []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "TMPDIR=" + dir}, GitHub: github, Vault: vault}
 	}
 	j := &journal.Journal[contract.Fact]{}
 	j.Append(contract.RepositoryConnected{FullName: agentRepository})
-	deps := contract.Dependencies{Journal: j, GitHub: github, Agent: worker, WebhookSecret: fakeWebhookSecret}
+	deps := contract.Dependencies{Journal: j, Vault: vault, GitHub: github, Agent: worker}
 
 	output, finished := w.wake(deps, dir)
 	var problems []spec.Problem
@@ -201,8 +209,15 @@ func (w *WakeUpRun) outcomeProblems(facts []contract.Fact) []spec.Problem {
 	if i < 0 {
 		return []spec.Problem{launchProblem("expected AgentRunFinished, got none")}
 	}
-	if got := facts[i].(contract.AgentRunFinished).Outcome; got != w.outcome {
-		return []spec.Problem{launchProblem(fmt.Sprintf("expected the outcome %q, got %q", w.outcome, got))}
+	finished := facts[i].(contract.AgentRunFinished)
+	if finished.Outcome != w.outcome {
+		return []spec.Problem{launchProblem(fmt.Sprintf("expected the outcome %q, got %q", w.outcome, finished.Outcome))}
 	}
-	return nil
+	var problems []spec.Problem
+	for _, text := range w.notInReason {
+		if strings.Contains(finished.Reason, text) {
+			problems = append(problems, launchProblem(fmt.Sprintf("expected the reason not to contain %q, got %q", text, finished.Reason)))
+		}
+	}
+	return problems
 }

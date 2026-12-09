@@ -8,16 +8,20 @@ import (
 	"github.com/Andrew-Sem/gc/framework/spec"
 	"github.com/Andrew-Sem/gc/specs/contract"
 	"github.com/Andrew-Sem/gc/specs/extensions"
-	"github.com/Andrew-Sem/gc/ui"
 )
 
-const instancePanel = `#instance-settings-panel[hx-target="#instance-settings-panel"][hx-swap="outerHTML"]:has(form[hx-post="/settings"])`
+const (
+	instancePanel = `#settings-panel[hx-target="#settings-panel"][hx-swap="outerHTML"]:has(form#openai-settings[hx-post="/settings"])`
+	savedStatus   = `#openai-settings [role="status"]`
+	settingsAlert = `#openai-settings [role="alert"]`
+)
 
 func baseURLField(value string) string {
-	return `#instance-settings-panel input[name="openai_base_url"][value="` + value + `"]`
+	return `#openai-settings input[name="openai_base_url"][value="` + value + `"]`
 }
 
 func TestInstanceSettings(t *testing.T) {
+	t.Parallel()
 	at := func(clock string) time.Time { return extensions.At("2000-01-01 " + clock) }
 	f := extensions.NewFeature(t, "instance-settings.md")
 	proxy := "http://127.0.0.1:8317/v1"
@@ -27,45 +31,72 @@ func TestInstanceSettings(t *testing.T) {
 	save := func(value string) spec.Request {
 		return spec.Post("/settings").WithForm("openai_base_url", value)
 	}
+	saveWithKey := func(value, key string) spec.Request {
+		return save(value).WithForm("openai_api_key", key)
+	}
+	open := spec.Get("/settings").WithHeader("HX-Request", "true")
 
-	f.Run("the repositories page links to the settings", func(s *extensions.Scenario) {
+	f.Run("the account button opens the settings", func(s *extensions.Scenario) {
 		s.Covers("INSTANCE-1.1.1").
 			When(spec.Get("/repositories")).
-			Then("there is an Instance settings link").
+			Then("the sidebar ends with the operator's login, which loads the settings into a dialog").
 			ExpectStatus(http.StatusOK).
 			ExpectFacts().
-			ExpectText(`a[href="/settings"]`, "Instance settings")
+			ExpectElement(`aside ui-dialog#settings ui-dialog-trigger button#account[hx-get="/settings"][hx-target="#settings-body"]`).
+			ExpectText(`#account [data-avatar]`, "S").
+			ExpectText(`#account > span:not([data-avatar])`, "spec-operator").
+			ExpectText(`ui-dialog#settings ui-dialog-content ui-dialog-title`, "Settings").
+			ExpectElement(`ui-dialog#settings ui-dialog-content #settings-body`).
+			ExpectElement(`ui-dialog#settings ui-dialog-content ui-dialog-close button[aria-label="Close"]`)
 	})
 
-	f.Run("the settings page with nothing set", func(s *extensions.Scenario) {
-		s.Covers("INSTANCE-1.1.2", "INSTANCE-1.1.3", "INSTANCE-1.1.4").
-			When(spec.Get("/settings")).
-			Then("the field is empty, for OpenAI's own endpoint").
+	f.Run("the settings in the dialog", func(s *extensions.Scenario) {
+		s.Covers("INSTANCE-1.1.2", "INSTANCE-1.1.3", "INSTANCE-1.1.5").
+			When(open).
+			Then("the panel alone comes back: the login, the app, OpenAI, and the sign-out, in that order").
 			ExpectStatus(http.StatusOK).
 			ExpectFacts().
-			ExpectElement(`script[src="`+ui.HTMXPath+`"]`).
-			ExpectText(`h1`, "Settings").
-			ExpectElement(`a[href="/repositories"]`).
+			Expect(s.OpenAIAsked()).
+			ExpectNoElement(extensions.WholePage).
 			ExpectElement(instancePanel).
-			ExpectElement(baseURLField("")).
-			ExpectText(`#instance-settings-panel button`, "Save")
+			ExpectText(`#settings-panel > #settings-login:nth-child(1) [data-avatar]`, "S").
+			ExpectText(`#settings-login > div`, "Login spec-operator").
+			ExpectText(`#settings-panel > section:nth-child(2) > h3`, "GitHub App").
+			ExpectText(`#settings-panel > section:nth-child(2) #app-installed .font-mono`, "gc-spec").
+			ExpectText(`#settings-panel > section:nth-child(2) details summary`, "Replace the app").
+			ExpectElement(`#settings-panel > section:nth-child(2) details `+appForm).
+			ExpectText(`#settings-panel > section:nth-child(3) > h3`, "OpenAI").
+			ExpectElement(`#settings-panel > section:nth-child(3) #openai-settings`).
+			ExpectElement(`#settings-panel > form:nth-child(4) button#sign-out`)
 	})
 
-	f.Run("the settings page shows the default from the environment", func(s *extensions.Scenario) {
-		s.Covers("INSTANCE-1.1.3").
-			GivenDefaultBaseURL(proxy).
+	f.Run("the settings have no page of their own", func(s *extensions.Scenario) {
+		s.Covers("INSTANCE-1.1.2", "INSTANCE-1.1.5").
 			When(spec.Get("/settings")).
-			Then("the field holds the default").
+			Then("the address bar leads to the repositories").
+			ExpectStatus(http.StatusSeeOther).
+			ExpectHeader("Location", "/repositories").
+			ExpectFacts().
+			Expect(s.OpenAIAsked())
+	})
+
+	f.Run("the OpenAI form with nothing set", func(s *extensions.Scenario) {
+		s.Covers("INSTANCE-1.1.4", "INSTANCE-1.1.5").
+			When(open).
+			Then("the key field is empty and the base URL is for OpenAI's own endpoint").
 			ExpectStatus(http.StatusOK).
 			ExpectFacts().
-			ExpectElement(baseURLField(proxy))
+			Expect(s.OpenAIAsked()).
+			ExpectElement(`#openai-settings input[name="openai_api_key"][type="password"][placeholder="Saved. Enter a new key to replace it."]:not([value])`).
+			ExpectElement(`#openai-settings input[name="openai_base_url"][value=""][placeholder="https://api.openai.com/v1"]`).
+			ExpectText(`#openai-settings button`, "Save").
+			ExpectBodyWithout("spec-openai-key")
 	})
 
-	f.Run("the settings page shows the saved value over the default", func(s *extensions.Scenario) {
-		s.Covers("INSTANCE-1.1.3").
-			GivenDefaultBaseURL(proxy).
+	f.Run("the settings page shows the latest saved value", func(s *extensions.Scenario) {
+		s.Covers("INSTANCE-1.1.4").
 			Given(saved("https://proxy.example/v1"), saved("https://other.example")).
-			When(spec.Get("/settings")).
+			When(open).
 			Then("the field holds the latest saved value").
 			ExpectStatus(http.StatusOK).
 			ExpectFacts().
@@ -75,14 +106,15 @@ func TestInstanceSettings(t *testing.T) {
 	f.Run("save a base URL", func(s *extensions.Scenario) {
 		s.Covers("INSTANCE-1.2.1").
 			When(save(proxy)).
-			Then("it is saved and the block says so").
+			Then("it is saved without a check, and the panel says so").
 			ExpectStatus(http.StatusOK).
 			ExpectFacts(saved(proxy)).
+			Expect(s.OpenAIAsked()).
 			ExpectElement(instancePanel).
 			ExpectNoElement(extensions.WholePage).
 			ExpectElement(baseURLField(proxy)).
-			ExpectText(`#instance-settings-panel [role="status"]`, "Saved").
-			ExpectNoElement(`#instance-settings-panel [role="alert"]`)
+			ExpectText(savedStatus, "Saved").
+			ExpectNoElement(settingsAlert)
 	})
 
 	for _, tt := range []struct{ submitted, normalized string }{
@@ -105,25 +137,25 @@ func TestInstanceSettings(t *testing.T) {
 		s.Covers("INSTANCE-1.2.2").
 			Given(saved(proxy)).
 			When(save(" "+proxy+"/")).
-			Then("nothing is written, and the block says saved").
+			Then("nothing is written, and the panel says saved").
 			ExpectStatus(http.StatusOK).
 			ExpectFacts().
-			ExpectText(`#instance-settings-panel [role="status"]`, "Saved")
+			ExpectText(savedStatus, "Saved")
 	})
 
-	f.Run("save the default from the environment", func(s *extensions.Scenario) {
+	f.Run("save the value in effect again", func(s *extensions.Scenario) {
 		s.Covers("INSTANCE-1.2.2").
-			GivenDefaultBaseURL(proxy).
+			Given(saved(proxy)).
 			When(save(proxy)).
-			Then("nothing is written, and the block says saved").
+			Then("nothing is written, and the panel says saved").
 			ExpectStatus(http.StatusOK).
 			ExpectFacts().
-			ExpectText(`#instance-settings-panel [role="status"]`, "Saved")
+			ExpectText(savedStatus, "Saved")
 	})
 
-	f.Run("save empty over a default from the environment", func(s *extensions.Scenario) {
+	f.Run("save empty over a saved value", func(s *extensions.Scenario) {
 		s.Covers("INSTANCE-1.2.3").
-			GivenDefaultBaseURL(proxy).
+			Given(saved(proxy)).
 			When(save("  ")).
 			Then("the official endpoint is saved").
 			ExpectStatus(http.StatusOK).
@@ -146,14 +178,16 @@ func TestInstanceSettings(t *testing.T) {
 		f.Run("reject the base URL "+quoted(value), func(s *extensions.Scenario) {
 			s.Covers("INSTANCE-1.2.4").
 				Given(saved(proxy)).
-				When(save(value)).
-				Then("the request is rejected and nothing is saved").
+				When(saveWithKey(value, "sk-spec-new")).
+				Then("the request is rejected, nothing is saved, and the key is not checked").
 				ExpectStatus(http.StatusUnprocessableEntity).
 				ExpectFacts().
+				Expect(s.NothingSaved()).
+				Expect(s.OpenAIAsked()).
 				ExpectElement(instancePanel).
-				ExpectText(`#instance-settings-panel [role="alert"]`, "Enter an absolute http or https URL without credentials, query, or fragment").
+				ExpectText(settingsAlert, "Enter an absolute http or https URL without credentials, query, or fragment").
 				ExpectElement(baseURLField(value)).
-				ExpectNoElement(`#instance-settings-panel [role="status"]`)
+				ExpectNoElement(savedStatus)
 		})
 	}
 
@@ -165,11 +199,56 @@ func TestInstanceSettings(t *testing.T) {
 			ExpectFacts()
 	})
 
+	f.Run("save a new key with a proxy", func(s *extensions.Scenario) {
+		s.Covers("INSTANCE-1.2.6").
+			When(saveWithKey(proxy, "  sk-spec-rotated  ")).
+			Then("the proxy checks the key, and both are saved, the address first").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts(saved(proxy), contract.OpenAIKeySaved{At: at("00:00")}).
+			Expect(s.OpenAIAsked("GET "+proxy+"/models")).
+			Expect(s.OpenAIKeySaved("sk-spec-rotated")).
+			ExpectText(savedStatus, "Saved").
+			ExpectBodyWithout("sk-spec-rotated")
+	})
+
+	f.Run("save a new key for OpenAI itself", func(s *extensions.Scenario) {
+		s.Covers("INSTANCE-1.2.6").
+			When(saveWithKey("", "sk-spec-rotated")).
+			Then("OpenAI checks the key, and only the key is saved").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts(contract.OpenAIKeySaved{At: at("00:00")}).
+			Expect(s.OpenAIAsked("GET " + extensions.FakeOpenAIURL + "/models")).
+			Expect(s.OpenAIKeySaved("sk-spec-rotated"))
+	})
+
+	f.Run("a new key the proxy does not accept", func(s *extensions.Scenario) {
+		s.Covers("INSTANCE-1.2.6").
+			When(saveWithKey(proxy, extensions.RevokedOpenAIKey)).
+			Then("neither the key nor the address is saved, and the error names the proxy").
+			ExpectStatus(http.StatusUnprocessableEntity).
+			ExpectFacts().
+			Expect(s.NothingSaved()).
+			ExpectText(settingsAlert, proxy+" did not accept this key. Check that you copied all of it.").
+			ExpectElement(baseURLField(proxy)).
+			ExpectBodyWithout(extensions.RevokedOpenAIKey)
+	})
+
+	f.Run("a new key with the proxy out of reach", func(s *extensions.Scenario) {
+		s.GivenOpenAIUnreachable().
+			Covers("INSTANCE-1.2.6").
+			When(saveWithKey(proxy, "sk-spec-rotated")).
+			Then("nothing is saved, and the operator can try again").
+			ExpectStatus(http.StatusBadGateway).
+			ExpectFacts().
+			Expect(s.NothingSaved()).
+			ExpectText(settingsAlert, "Cannot reach "+proxy+" to check the key. Try again.").
+			ExpectElement(baseURLField(proxy))
+	})
+
 	connected := contract.RepositoryConnected{FullName: "acme/api"}
 
 	f.Run("an approval carries the saved value", func(s *extensions.Scenario) {
 		s.Covers("INSTANCE-2.1.1", "INSTANCE-2.1.2").
-			GivenDefaultBaseURL("http://env.example").
 			Given(connected, saved(proxy)).
 			WhenWokenUpFor(time.Minute).
 			Then("the approval and the agent's task have it").
@@ -181,14 +260,13 @@ func TestInstanceSettings(t *testing.T) {
 			Expect(s.AgentGotTasks(contract.AgentTask{Repository: "acme/api", OpenAIBaseURL: proxy}))
 	})
 
-	f.Run("an approval carries the default when nothing is saved", func(s *extensions.Scenario) {
+	f.Run("an approval carries no address when nothing is saved", func(s *extensions.Scenario) {
 		s.Covers("INSTANCE-2.1.1").
-			GivenDefaultBaseURL(proxy).
 			Given(connected).
 			WhenWokenUpFor(time.Minute).
-			Then("the approval has the default").
+			Then("the approval leaves the address empty, for OpenAI's own endpoint").
 			ExpectFacts(
-				contract.AdmissionApproved{Repository: "acme/api", OpenAIBaseURL: proxy},
+				contract.AdmissionApproved{Repository: "acme/api"},
 				contract.AgentRunStarted{Run: 1, Repository: "acme/api", At: at("00:00")},
 				contract.AgentRunFinished{Run: 1, Repository: "acme/api", Outcome: contract.OutcomeNoPR, At: at("00:00")},
 			)

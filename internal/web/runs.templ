@@ -11,63 +11,84 @@ import (
 )
 
 templ runsView(runs []domain.Run, now time.Time) {
-	<!DOCTYPE html>
-	@ui.Head()
-	<title>Runs</title>
-	<h1>Runs</h1>
-	<a href="/repositories">Repositories</a>
-	<a href="/pulls">Pull requests</a>
-	@runsPanel(runs, now)
-	<script>
-		const runsChanged = () => document.body.dispatchEvent(new Event("runs-changed"));
-		const runsEvents = new EventSource("/runs/events");
-		runsEvents.onopen = runsChanged;
-		runsEvents.onmessage = runsChanged;
-	</script>
+	@ui.Page("Runs", ui.Runs) {
+		@ui.Heading("Runs", "Every agent run, newest first. The list updates by itself.")
+		@runsPanel(runs, now)
+		<script>
+			const runsChanged = () => document.body.dispatchEvent(new Event("runs-changed"));
+			const runsEvents = new EventSource("/runs/events");
+			runsEvents.onopen = runsChanged;
+			runsEvents.onmessage = runsChanged;
+		</script>
+	}
 }
 
 templ runsPanel(runs []domain.Run, now time.Time) {
-	<div id="runs-panel" hx-get="/runs/panel" hx-trigger="runs-changed from:body, every 60s" hx-swap="outerHTML">
+	<div id="runs-panel" hx-get="/runs/panel" hx-trigger="runs-changed from:body, every 60s" hx-swap="outerHTML" class="flex flex-col gap-4">
 		if len(runs) == 0 {
-			<p>No runs yet</p>
+			@ui.Empty() {
+				No runs yet
+			}
 		}
-		<table id="runs">
-			<thead>
-				<tr>
-					<th>Repository</th>
-					<th>Started</th>
-					<th>Duration</th>
-					<th>Tokens</th>
-					<th>Status</th>
-				</tr>
-			</thead>
-			<tbody>
-				for _, run := range runs {
-					<tr data-run={ strconv.Itoa(run.Number) }>
-						<td data-cell="repository">{ run.Repository }</td>
-						<td data-cell="started">{ run.Started.UTC().Format("2006-01-02 15:04 UTC") }</td>
-						<td data-cell="duration">{ runDuration(run, now) }</td>
-						<td data-cell="tokens">{ tokensText(run.Tokens) }</td>
-						<td data-cell="status">
-							if run.Outcome == contract.OutcomePR {
-								<a href={ templ.SafeURL(pullRequestURL(run)) }>{ fmt.Sprintf("PR #%d", run.PR) }</a>
-							} else if run.Running() {
-								running
-							} else {
-								{ string(run.Outcome) }
-								if run.Outcome == contract.OutcomeNoPR && run.Explanation != "" {
-									<details data-explanation>
-										<summary>why</summary>
-										<pre>{ run.Explanation }</pre>
-									</details>
-								}
-							}
-						</td>
+		@ui.TableCard() {
+			<table id="runs" class={ ui.Table }>
+				<thead class="[&_tr]:border-b">
+					<tr>
+						<th class={ ui.TableHead }>Repository</th>
+						<th class={ ui.TableHead }>Started</th>
+						<th class={ ui.TableHead }>Duration</th>
+						<th class={ ui.TableHead }>Tokens</th>
+						<th class={ ui.TableHead }>Status</th>
 					</tr>
-				}
-			</tbody>
-		</table>
+				</thead>
+				<tbody>
+					for _, run := range runs {
+						<tr data-run={ strconv.Itoa(run.Number) } class={ ui.TableRow + " relative cursor-pointer" }>
+							<td data-cell="repository" class={ ui.TableCell + " font-medium" }><a href={ templ.SafeURL(runPagePath(run.Number)) } class="outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50">{ run.Repository }</a></td>
+							<td data-cell="started" class={ ui.TableCell + " whitespace-nowrap text-muted-foreground" }>{ run.Started.UTC().Format("2006-01-02 15:04 UTC") }</td>
+							<td data-cell="duration" class={ ui.TableCell + " whitespace-nowrap" }>{ runDuration(run, now) }</td>
+							<td data-cell="tokens" class={ ui.TableCell + " text-muted-foreground" }>{ tokensText(run.Tokens) }</td>
+							<td data-cell="status" class={ ui.TableCell }>
+								if run.Outcome == contract.OutcomePR {
+									<a href={ templ.SafeURL(pullRequestURL(run)) } class={ ui.Badge(ui.Positive) + " relative z-10 hover:underline" }>
+										@ui.Icon(ui.IconPullRequest, "size-3")
+										{ fmt.Sprintf("PR #%d", run.PR) }
+									</a>
+								} else if run.Running() {
+									<span class={ ui.Badge(ui.Neutral) }>
+										@ui.Icon(ui.IconSpinner, "size-3 animate-spin")
+										running
+									</span>
+								} else {
+									<span class={ ui.Badge(outcomeBadge(run.Outcome)) }>
+										if outcomeBadge(run.Outcome) == ui.Negative {
+											@ui.Icon(ui.IconCross, "size-3")
+										}
+										{ string(run.Outcome) }
+									</span>
+									if run.Outcome == contract.OutcomeNoPR && run.Explanation != "" {
+										{ " " }
+										<details data-explanation class="group relative z-10 mt-2 [&>pre]:mt-2 [&>pre]:max-h-96 [&>pre]:overflow-auto [&>pre]:rounded-md [&>pre]:bg-muted [&>pre]:p-3 [&>pre]:text-xs [&>pre]:whitespace-pre-wrap">
+											<summary class="w-fit cursor-pointer text-xs text-muted-foreground hover:text-foreground">why</summary>
+											<pre>{ run.Explanation }</pre>
+										</details>
+									}
+								}
+							</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		}
 	</div>
+}
+
+func outcomeBadge(outcome contract.Outcome) ui.BadgeVariant {
+	switch outcome {
+	case contract.OutcomeFailed, contract.OutcomeTimedOut:
+		return ui.Negative
+	}
+	return ui.Muted
 }
 
 func pullRequestURL(run domain.Run) string {

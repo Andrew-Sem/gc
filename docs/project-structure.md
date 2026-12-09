@@ -15,7 +15,10 @@ internal/             Application implementation
 specs/                Project requirements and executable scenarios
   contract/           Fact types and dependency interfaces
   extensions/         Project-specific scenario methods, fakes, and app wiring
-ui/                   Shared interface platform: htmx, its configuration, page head
+ui/                   Shared interface platform: htmx, its configuration, page head and shell,
+                      the kit (shadcn/ui look over native elements and ui-sdk), Tailwind styles
+  styles/             Tailwind source: shadcn theme, @source on the templates
+  static/             Served as is: htmx, ui-sdk browser build, the built app.css
 ```
 
 The project uses the framework; the framework knows nothing about the project.

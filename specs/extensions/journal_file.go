@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Andrew-Sem/gc/framework/spec"
@@ -35,6 +36,7 @@ type journalFile struct {
 	path string
 
 	seed            []contract.Fact
+	secrets         map[string]string
 	rows            []journalRow
 	contents        *string
 	earlier         []earlierStart
@@ -52,6 +54,10 @@ type journalFile struct {
 	fileWithout   []string
 	expectMode    fs.FileMode
 	unchanged     bool
+
+	keyFile       *string
+	expectKeyMode fs.FileMode
+	expectNoKey   bool
 }
 
 func newJournalFile() journalFile {
@@ -59,7 +65,26 @@ func newJournalFile() journalFile {
 	if err != nil {
 		panic(err)
 	}
-	return journalFile{dir: dir, path: filepath.Join(dir, "gc.db")}
+	return journalFile{dir: dir, path: filepath.Join(dir, "gc.db"), secrets: setUpSecrets()}
+}
+
+// fakeMasterKey is GC_MASTER_KEY of every gc a scenario starts.
+const fakeMasterKey = "spec-master-key"
+
+// GivenFirstStart is gc started for the first time: no journal file, nothing set up.
+func (l *Launch) GivenFirstStart() *Launch {
+	l.secrets = nil
+	return l
+}
+
+func (l *Launch) GivenNoGitHubApp() *Launch {
+	l.secrets = without(l.secrets, appSecrets)
+	return l
+}
+
+func (l *Launch) GivenNoOpenAIKey() *Launch {
+	l.secrets = without(l.secrets, openAISecrets)
+	return l
 }
 
 func (l *Launch) GivenJournal(facts ...contract.Fact) *Launch {
@@ -144,6 +169,41 @@ func (l *Launch) ExpectJournalFileMode(mode fs.FileMode) *Launch {
 	return l
 }
 
+func (l *Launch) GivenKeyFile(contents string) *Launch {
+	l.keyFile = &contents
+	return l
+}
+
+func (l *Launch) KeyFilePath() string {
+	return l.path + ".key"
+}
+
+// ExpectKeyFile is a key file of 32 bytes with the mode.
+func (l *Launch) ExpectKeyFile(mode fs.FileMode) *Launch {
+	l.expectKeyMode = mode
+	return l
+}
+
+func (l *Launch) ExpectNoKeyFile() *Launch {
+	l.expectNoKey = true
+	return l
+}
+
+func (l *Launch) keyFileProblems() []spec.Problem {
+	info, err := os.Stat(l.KeyFilePath())
+	switch {
+	case l.expectNoKey && err == nil:
+		return []spec.Problem{launchProblem("expected no key file, there is one")}
+	case l.expectKeyMode == 0:
+		return nil
+	case err != nil:
+		return []spec.Problem{launchProblem(fmt.Sprintf("cannot read the key file: %v", err))}
+	case info.Mode().Perm() != l.expectKeyMode || info.Size() != 32:
+		return []spec.Problem{launchProblem(fmt.Sprintf("expected a key file of 32 bytes with mode %v, got %d bytes with mode %v", l.expectKeyMode, info.Size(), info.Mode().Perm()))}
+	}
+	return nil
+}
+
 func (l *Launch) ExpectJournalFileUnchanged() *Launch {
 	l.unchanged = true
 	return l
@@ -167,6 +227,10 @@ func EveryKindOfFact() []contract.Fact {
 		contract.RepositoryConnected{FullName: "acme/api"},
 		contract.RepositorySettingsChanged{Repository: "acme/api", Pace: 1, Limit: 12, Merge: true, ReportInDescription: true, At: at},
 		contract.SettingsChanged{OpenAIBaseURL: "http://127.0.0.1:8317/v1", At: at},
+		contract.LoginSaved{At: at},
+		contract.GitHubAppCreated{AppID: "9001", Slug: "gc-for-acme", At: at},
+		contract.GitHubAppInstalled{At: at},
+		contract.OpenAIKeySaved{At: at},
 		contract.RunRequested{Repository: "acme/api"},
 		contract.SweepRequested{Repository: "acme/api"},
 		contract.MergeApproved{Repository: "acme/api", Number: 7, HeadSHA: "abc123"},
@@ -199,10 +263,15 @@ func EveryKindOfFact() []contract.Fact {
 }
 
 func (l *Launch) prepareJournalFile() error {
+	if l.keyFile != nil {
+		if err := os.WriteFile(l.KeyFilePath(), []byte(*l.keyFile), 0o600); err != nil {
+			return err
+		}
+	}
 	if l.contents != nil {
 		return os.WriteFile(l.path, []byte(*l.contents), 0o600)
 	}
-	if len(l.seed)+len(l.rows) == 0 {
+	if len(l.seed)+len(l.rows)+len(l.secrets) == 0 {
 		return nil
 	}
 	journal, err := store.Open(l.path, func(err error) { panic(err) })
@@ -210,6 +279,16 @@ func (l *Launch) prepareJournalFile() error {
 		return err
 	}
 	journal.Append(l.seed...)
+	if len(l.secrets) > 0 {
+		key, err := store.MasterKey(l.path, fakeMasterKey)
+		if err != nil {
+			return err
+		}
+		if err := journal.UnlockSecrets(key); err != nil {
+			return err
+		}
+		journal.SetSecrets(l.secrets)
+	}
 	if err := journal.Close(); err != nil {
 		return err
 	}
@@ -239,14 +318,14 @@ const OtherGCRepository = "acme/other"
 type process struct {
 	cmd    *exec.Cmd
 	addr   string
-	output bytes.Buffer
+	output lockedBuffer
 	exited chan error
 	done   bool
 }
 
 func (l *Launch) start(extraEnv ...string) (*process, error) {
 	p := &process{cmd: exec.Command(l.binary), exited: make(chan error, 1)}
-	p.cmd.Env = append(l.environ(), extraEnv...)
+	p.cmd.Env = append(append(l.environ(), extraEnv...), runAsGC+"=1")
 	p.cmd.Stdout = &p.output
 	p.cmd.Stderr = &p.output
 	if err := p.cmd.Start(); err != nil {
@@ -394,6 +473,7 @@ func (l *Launch) journalFileProblems() []spec.Problem {
 			problems = append(problems, launchProblem(fmt.Sprintf("expected the journal file unchanged, got %q (%v)", got, err)))
 		}
 	}
+	problems = append(problems, l.keyFileProblems()...)
 	if l.expectMode != 0 {
 		info, err := os.Stat(l.path)
 		if err != nil {
@@ -451,4 +531,22 @@ func (l *Launch) journalProblems() []spec.Problem {
 		return []spec.Problem{launchProblem(fmt.Sprintf("expected the journal %#v, got %#v", l.journal, got))}
 	}
 	return nil
+}
+
+// lockedBuffer is the output of a running gc, read while gc still writes it.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }

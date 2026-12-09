@@ -163,34 +163,64 @@ type Custom interface {
 
 func (f *Feature[F]) Run(name string, describe func(s *Scenario[F]), newApp func(*journal.Journal[F]) http.Handler) {
 	f.t.Helper()
-	f.run(name, true, func() ([]string, func() []Problem) {
+	f.run(name, virtualTime, func() ([]string, func() []Problem) {
 		s := &Scenario[F]{}
 		describe(s)
 		return s.covers, func() []Problem { return s.Run(newApp) }
 	})
 }
 
+type mode int
+
+const (
+	sequential mode = iota
+	parallel
+	virtualTime
+)
+
 func (f *Feature[F]) RunCustom(name string, describe func() Custom) {
 	f.t.Helper()
-	f.run(name, false, func() ([]string, func() []Problem) {
-		c := describe()
-		return c.Covered(), c.Run
-	})
+	f.run(name, sequential, customScenario(describe))
 }
 
-func (f *Feature[F]) run(name string, virtualTime bool, describe func() ([]string, func() []Problem)) {
+// RunCustomParallel runs a custom scenario alongside the others. Use it when the scenario
+// shares no process state: no environment variables, working folder, or fixed ports.
+func (f *Feature[F]) RunCustomParallel(name string, describe func() Custom) {
+	f.t.Helper()
+	f.run(name, parallel, customScenario(describe))
+}
+
+// RunCustomVirtual runs a custom scenario alongside the others on virtual time, as Run does.
+// Everything the scenario starts must stay inside the test process.
+func (f *Feature[F]) RunCustomVirtual(name string, describe func() Custom) {
+	f.t.Helper()
+	f.run(name, virtualTime, customScenario(describe))
+}
+
+func customScenario(describe func() Custom) func() ([]string, func() []Problem) {
+	return func() ([]string, func() []Problem) {
+		c := describe()
+		return c.Covered(), c.Run
+	}
+}
+
+func (f *Feature[F]) run(name string, mode mode, describe func() ([]string, func() []Problem)) {
 	f.t.Helper()
 	f.t.Run(name, func(t *testing.T) {
 		t.Helper()
-		if virtualTime {
+		switch mode {
+		case virtualTime:
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				t.Helper()
 				f.check(t, describe)
 			})
-			return
+		case parallel:
+			t.Parallel()
+			f.check(t, describe)
+		default:
+			f.check(t, describe)
 		}
-		f.check(t, describe)
 	})
 }
 

@@ -88,8 +88,18 @@ func marshal(payload map[string]any) string {
 	return string(body)
 }
 
+// PullRequestDeliverySignedWithEmptyKey is what anyone can sign when gc has no webhook secret.
+func PullRequestDeliverySignedWithEmptyKey(pr PullRequest) spec.Request {
+	body := marshal(pullRequestPayload(pr))
+	return RawDelivery("pull_request", body).WithHeader("X-Hub-Signature-256", signatureWith("", []byte(body)))
+}
+
 func signature(body []byte) string {
-	mac := hmac.New(sha256.New, []byte(fakeWebhookSecret))
+	return signatureWith(fakeWebhookSecret, body)
+}
+
+func signatureWith(key string, body []byte) string {
+	mac := hmac.New(sha256.New, []byte(key))
 	mac.Write(body)
 	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
 }

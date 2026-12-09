@@ -1,12 +1,14 @@
-# Instance settings
+# Settings
 
-This contract details the instance level of scenarios 4 and 5 of the [PRD](prd.md). For now it
-holds one setting: the OpenAI Base URL. Model, reasoning, and prompt come later.
+This contract details the instance level of scenarios 4 and 5 of the [PRD](prd.md): the settings
+dialog, where the operator sees and changes what setup saved. For now it holds the GitHub App, the
+OpenAI key, and the OpenAI Base URL. Model, reasoning, and prompt come later.
 
 ## Why
 
-A local proxy can stand in for OpenAI. The operator points `gc` at it from the admin, without a
-restart, and a run keeps the address it started with even if the operator changes it meanwhile.
+Once setup is done, the operator changes the same things in one place, without walking the wizard
+again. A local proxy can stand in for OpenAI: the operator points `gc` at it without a restart,
+and a run keeps the address it started with even if the operator changes it meanwhile.
 
 ## Glossary
 
@@ -20,51 +22,66 @@ becomes `https://proxy.example:8317/v1`. An empty value stays empty.
 **Valid URL** — empty, or an absolute `http` or `https` URL with a host and without credentials,
 a query, or a fragment. A `?` or a `#` with nothing after it counts as a query or a fragment.
 
-**Default** — the normalized value of `OPENAI_BASE_URL` when `gc` started (see the
-[launch contract](launch.md)), or empty when it is unset.
+**Value in effect** — the OpenAI Base URL in the latest `SettingsChanged`, or empty when the
+journal has none.
 
-**Value in effect** — the OpenAI Base URL in the latest `SettingsChanged`, or the default when
-the journal has none. So an existing setup keeps working, and once the operator saves the
-setting, the environment no longer matters.
+**Account button** — `#account` at the bottom of the sidebar: the first letter of the login,
+uppercased, in `[data-avatar]`, then the login.
 
-**Settings page** — `/settings`: the form in `#instance-settings-panel`. It submits through htmx;
-the response is the updated `#instance-settings-panel` with, if something went wrong, an error
-message.
+**Settings panel** — `#settings-panel`: everything the dialog shows. Its forms submit through
+htmx; the response is the updated `#settings-panel` with, if something went wrong, an error.
 
 ## Clauses
 
-### INSTANCE-1. The settings page
+### INSTANCE-1. The dialog
 
-#### INSTANCE-1.1. The page
+#### INSTANCE-1.1. Opening it
 
-INSTANCE-1.1.1. The repositories page links to the settings page as "Instance settings".
+INSTANCE-1.1.1. Once setup is done, every page with the sidebar has the dialog `ui-dialog#settings`,
+titled "Settings", whose trigger is the account button. The button loads the settings panel from
+`GET /settings` through htmx into `#settings-body` inside the dialog. The dialog has a close button
+named "Close".
 
-INSTANCE-1.1.2. The settings page answers 200, includes the shared interface head `ui.Head`, has
-"Settings" in `h1`, and links to `/repositories`.
+INSTANCE-1.1.2. `GET /settings` from htmx (`HX-Request`) answers 200 with the settings panel alone.
+The settings have no page of their own: without htmx, it answers with a redirect (303) to
+`/repositories`.
 
-INSTANCE-1.1.3. The form has the field `openai_base_url`, filled with the value in effect, and a
-"Save" button. It sends `POST /settings`.
+INSTANCE-1.1.3. The settings panel holds, in order: `#settings-login` with the avatar, the label
+"Login", and the login; the section "GitHub App" with the saved app as SETUP-3.2.4 shows it and,
+under "Replace the app", the GitHub App form (SETUP-3.1.1); the section "OpenAI" with the form
+`#openai-settings`; and the sign-out button (ACCESS-1.3.6).
 
-INSTANCE-1.1.4. Opening the page writes no facts.
+INSTANCE-1.1.4. `#openai-settings` sends `POST /settings` with the field `openai_api_key` of type
+`password`, always empty, with the placeholder "Saved. Enter a new key to replace it.", and the
+field `openai_base_url`, filled with the value in effect, with the placeholder
+`https://api.openai.com/v1`. It has a "Save" button. The key never reaches a page.
+
+INSTANCE-1.1.5. Opening the dialog writes no facts and asks nothing.
 
 #### INSTANCE-1.2. Saving
 
-INSTANCE-1.2.1. Saving a valid value writes `SettingsChanged` with the normalized value and the
-time of saving. The answer is 200 with the updated `#instance-settings-panel`, the normalized
-value in the form, and the text "Saved".
+INSTANCE-1.2.1. Saving a valid base URL without a key writes `SettingsChanged` with the normalized
+value and the time of saving, and checks nothing. The answer is 200 with the updated settings
+panel, the normalized value in the form, and "Saved" in `#openai-settings [role="status"]`.
 
-INSTANCE-1.2.2. Saving a value whose normalized form is the value in effect writes no fact and
+INSTANCE-1.2.2. Saving a base URL whose normalized form is the value in effect writes no fact and
 answers like INSTANCE-1.2.1.
 
-INSTANCE-1.2.3. Saving an empty value when the value in effect is not empty writes
-`SettingsChanged` with an empty value: Codex then uses OpenAI's official endpoint, whatever the
-environment says.
+INSTANCE-1.2.3. Saving an empty base URL when the value in effect is not empty writes
+`SettingsChanged` with an empty value: Codex then uses OpenAI's official endpoint.
 
-INSTANCE-1.2.4. Saving a value that is not a valid URL writes no fact, and the block shows the
-error "Enter an absolute http or https URL without credentials, query, or fragment"
-(response 422). The form keeps what the operator entered.
+INSTANCE-1.2.4. Saving a base URL that is not a valid URL saves nothing, asks nothing, and the
+panel shows in `#openai-settings [role="alert"]` the error "Enter an absolute http or https URL
+without credentials, query, or fragment" (response 422). The form keeps the base URL the operator
+entered.
 
 INSTANCE-1.2.5. A save from another site is refused like a connect request (REPO-5.1).
+
+INSTANCE-1.2.6. Saving with a key, its surrounding spaces trimmed, checks it at the submitted base
+URL as SETUP-4.1.6 says. When the check fails, nothing is saved, and the panel shows the error of
+SETUP-4.1.7 (response 422) or SETUP-4.1.8 (response 502), keeping the base URL entered. When it
+passes, the key replaces the saved one, `OpenAIKeySaved` is written with the time after any
+`SettingsChanged`, and the answer is as INSTANCE-1.2.1 says.
 
 ### INSTANCE-2. Using the setting
 

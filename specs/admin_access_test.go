@@ -10,46 +10,64 @@ import (
 	"github.com/Andrew-Sem/gc/ui"
 )
 
-const refusalHeader = `Basic realm="gc", charset="UTF-8"`
-
 func TestAdminAccess(t *testing.T) {
+	t.Parallel()
 	f := extensions.NewFeature(t, "admin-access.md")
 	connected := contract.RepositoryConnected{FullName: "acme/api"}
 
-	adminRequests := []struct {
-		name    string
-		request spec.Request
-	}{
-		{"the bare address", spec.Get("/")},
-		{"the repositories page", spec.Get("/repositories")},
-		{"the runs page", spec.Get("/runs")},
-		{"the runs panel", spec.Get("/runs/panel")},
-		{"the event stream", spec.Get("/runs/events")},
-		{"the pull requests page", spec.Get("/pulls")},
-		{"the pull requests panel", spec.Get("/pulls/panel")},
-		{"the settings page", spec.Get("/repositories/acme/api/settings")},
-		{"the instance settings page", spec.Get("/settings")},
-		{"a static file", spec.Get(ui.HTMXPath)},
-		{"a connect", spec.Post("/repositories").WithForm("repo", "acme/web")},
-		{"a disconnect", spec.Post("/repositories/acme/api/disconnect")},
-		{"a run request", spec.Post("/repositories/acme/api/run")},
-		{"a sweep request", spec.Post("/repositories/acme/api/sweep")},
-		{"a settings save", spec.Post("/repositories/acme/api/settings").WithForm("pace", "1").WithForm("limit", "100").WithForm("merge", "on")},
-		{"an instance settings save", spec.Post("/settings").WithForm("openai_base_url", "http://evil.example")},
+	pages := []struct{ name, path, signIn string }{
+		{"the bare address", "/", "/login?next=%2F"},
+		{"the repositories page", "/repositories", "/login?next=%2Frepositories"},
+		{"the runs page", "/runs?repo=acme/api", "/login?next=%2Fruns%3Frepo%3Dacme%2Fapi"},
+		{"the pull requests page", "/pulls", "/login?next=%2Fpulls"},
+		{"the settings page", "/repositories/acme/api/settings", "/login?next=%2Frepositories%2Facme%2Fapi%2Fsettings"},
+		{"the instance settings page", "/settings", "/login?next=%2Fsettings"},
+		{"the setup page", "/setup", "/login?next=%2Fsetup"},
+	}
+	for _, tt := range pages {
+		f.Run("send "+tt.name+" without a login to sign in", func(s *extensions.Scenario) {
+			s.Covers("ACCESS-1.1.2").
+				Given(connected).
+				When(extensions.Anonymously(spec.Get(tt.path))).
+				Then("the browser goes to the sign-in page, which leads back, and nothing happens").
+				ExpectStatus(http.StatusSeeOther).
+				ExpectHeader("Location", tt.signIn).
+				ExpectHeader("WWW-Authenticate", "").
+				ExpectFacts().
+				Expect(s.GitHubNotAsked())
+		})
 	}
 
-	for _, tt := range adminRequests {
+	others := []struct {
+		name    string
+		request spec.Request
+		signIn  string
+	}{
+		{"the runs panel", spec.Get("/runs/panel").WithHeader("HX-Request", "true"), "/login?next=%2Fruns%2Fpanel"},
+		{"the event stream", spec.Get("/runs/events").WithHeader("Accept", "text/event-stream"), "/login?next=%2Fruns%2Fevents"},
+		{"the pull requests panel", spec.Get("/pulls/panel").WithHeader("HX-Request", "true"), "/login?next=%2Fpulls%2Fpanel"},
+		{"a connect", spec.Post("/repositories").WithForm("repo", "acme/web"), "/login"},
+		{"a disconnect", spec.Post("/repositories/acme/api/disconnect"), "/login"},
+		{"a run request", spec.Post("/repositories/acme/api/run"), "/login"},
+		{"a sweep request", spec.Post("/repositories/acme/api/sweep"), "/login"},
+		{"a settings save", spec.Post("/repositories/acme/api/settings").WithForm("pace", "1").WithForm("limit", "100").WithForm("merge", "on"), "/login"},
+		{"an instance settings save", spec.Post("/settings").WithForm("openai_base_url", "http://evil.example"), "/login"},
+		{"a sign-out", spec.Post("/logout"), "/login"},
+	}
+	for _, tt := range others {
 		f.Run("refuse "+tt.name+" without a login", func(s *extensions.Scenario) {
 			s.Covers("ACCESS-1.1.2").
 				Given(connected).
 				GivenGitHubSees("acme/web").
 				When(extensions.Anonymously(tt.request)).
-				Then("the request is refused and nothing happens").
+				Then("the request is refused, htmx is sent to sign in, and nothing happens").
 				ExpectStatus(http.StatusUnauthorized).
+				ExpectHeader("HX-Redirect", tt.signIn).
+				ExpectHeader("WWW-Authenticate", "").
 				ExpectFacts().
 				Expect(s.GitHubNotAsked()).
-				ExpectHeader("WWW-Authenticate", refusalHeader).
-				ExpectBodyContaining("Authentication required")
+				ExpectText("main p", "Your session has ended. Sign in to continue.").
+				ExpectElement(`#sign-in[href="` + tt.signIn + `"]`)
 		})
 	}
 
@@ -86,7 +104,7 @@ func TestAdminAccess(t *testing.T) {
 				Then("the request is refused and nothing is requested").
 				ExpectStatus(http.StatusUnauthorized).
 				ExpectFacts().
-				ExpectHeader("WWW-Authenticate", refusalHeader)
+				ExpectHeader("HX-Redirect", "/login")
 		})
 	}
 
@@ -102,28 +120,132 @@ func TestAdminAccess(t *testing.T) {
 				Then("the request is refused and nothing is requested").
 				ExpectStatus(http.StatusUnauthorized).
 				ExpectFacts().
-				ExpectHeader("WWW-Authenticate", refusalHeader)
+				ExpectHeader("HX-Redirect", "/login")
 		})
 	}
 
-	for _, tt := range []struct {
-		name    string
-		request spec.Request
-	}{
-		{"an empty login", extensions.WithLogin(spec.Get("/repositories"), "", "")},
-		{"no login", extensions.Anonymously(spec.Get("/repositories"))},
-		{"the spec operator's login", spec.Get("/repositories")},
+	f.Run("a static file needs no login", func(s *extensions.Scenario) {
+		s.Covers("ACCESS-1.2.2").
+			When(extensions.Anonymously(spec.Get(ui.HTMXPath))).
+			Then("the file is served").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts()
+	})
+
+	signIn := func(user, password, next string) spec.Request {
+		return extensions.Anonymously(spec.Post("/login").WithForm("user", user).WithForm("password", password).WithForm("next", next))
+	}
+
+	f.Run("a page with a session", func(s *extensions.Scenario) {
+		s.Covers("ACCESS-1.1.1").
+			Given(connected).
+			GivenRequest(signIn("spec-operator", extensions.AdminPassword(), "")).
+			When(extensions.Anonymously(spec.Get("/repositories"))).
+			Then("the page is shown").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts().
+			ExpectElement(`#repositories li[data-repository="acme/api"]`)
+	})
+
+	f.Run("refuse a session cookie gc did not set", func(s *extensions.Scenario) {
+		s.Covers("ACCESS-1.1.5").
+			Given(connected).
+			When(extensions.WithSessionCookie(spec.Post("/repositories/acme/api/run"), "4102444800.forged")).
+			Then("the request is refused and nothing happens").
+			ExpectStatus(http.StatusUnauthorized).
+			ExpectFacts().
+			ExpectHeader("HX-Redirect", "/login")
+	})
+
+	f.Run("refuse a session copied before a sign-out", func(s *extensions.Scenario) {
+		s.Covers("ACCESS-1.1.5", "ACCESS-1.3.5").
+			Given(connected).
+			GivenRequest(signIn("spec-operator", extensions.AdminPassword(), "")).
+			GivenRequest(extensions.Anonymously(spec.Post("/logout"))).
+			When(extensions.WithCopiedSession(spec.Post("/repositories/acme/api/run"))).
+			Then("the copied session is over too").
+			ExpectStatus(http.StatusUnauthorized).
+			ExpectFacts().
+			ExpectHeader("HX-Redirect", "/login")
+	})
+
+	f.Run("the sign-in page", func(s *extensions.Scenario) {
+		s.Covers("ACCESS-1.3.1").
+			When(extensions.Anonymously(spec.Get("/login?next=%2Fruns"))).
+			Then("it asks for the login and keeps where to go after").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts().
+			ExpectText("h1", "Sign in").
+			ExpectElement(`form#sign-in-form[method="post"][action="/login"] input[name="user"]`).
+			ExpectElement(`#sign-in-form input[name="password"][type="password"]`).
+			ExpectElement(`#sign-in-form input[type="hidden"][name="next"][value="/runs"]`).
+			ExpectText("#sign-in-form button", "Sign in")
+	})
+
+	for _, tt := range []struct{ name, next, to string }{
+		{"back to the page that asked", "/runs?repo=acme/api", "/runs?repo=acme/api"},
+		{"with no page to go back to", "", "/repositories"},
+		{"with another site to go to", "//evil.example/", "/repositories"},
+		{"with a full address to go to", "https://evil.example/", "/repositories"},
+		{"with the sign-in page to go to", "/login", "/repositories"},
 	} {
-		f.Run("with no admin login set, refuse "+tt.name, func(s *extensions.Scenario) {
-			s.Covers("ACCESS-1.1.5").
-				GivenNoAdminLogin().
-				When(tt.request).
-				Then("the admin stays closed").
-				ExpectStatus(http.StatusUnauthorized).
+		f.Run("sign in "+tt.name, func(s *extensions.Scenario) {
+			s.Covers("ACCESS-1.3.2").
+				When(signIn("spec-operator", extensions.AdminPassword(), tt.next)).
+				Then("a session starts and the operator goes on").
+				ExpectStatus(http.StatusSeeOther).
+				ExpectHeader("Location", tt.to).
 				ExpectFacts().
-				ExpectHeader("WWW-Authenticate", refusalHeader)
+				Expect(s.SessionStarted())
 		})
 	}
+
+	for _, tt := range []struct{ name, user, password string }{
+		{"a wrong password", "spec-operator", "guess"},
+		{"a wrong user", "admin", extensions.AdminPassword()},
+	} {
+		f.Run("sign in with "+tt.name, func(s *extensions.Scenario) {
+			s.Covers("ACCESS-1.3.3").
+				When(signIn(tt.user, tt.password, "/runs")).
+				Then("no session starts and the form comes back").
+				ExpectStatus(http.StatusUnauthorized).
+				ExpectFacts().
+				Expect(s.NoSession()).
+				ExpectText(`[role="alert"]`, "The user or the password is wrong").
+				ExpectElement(`#sign-in-form input[name="user"][value="` + tt.user + `"]`).
+				ExpectNoElement(`#sign-in-form input[name="password"][value]`).
+				ExpectElement(`#sign-in-form input[name="next"][value="/runs"]`)
+		})
+	}
+
+	f.Run("the sign-in page of a signed-in operator", func(s *extensions.Scenario) {
+		s.Covers("ACCESS-1.3.4").
+			When(spec.Get("/login?next=%2Fpulls")).
+			Then("there is nothing to sign in to").
+			ExpectStatus(http.StatusSeeOther).
+			ExpectHeader("Location", "/pulls").
+			ExpectFacts()
+	})
+
+	f.Run("sign out", func(s *extensions.Scenario) {
+		s.Covers("ACCESS-1.3.5").
+			GivenRequest(signIn("spec-operator", extensions.AdminPassword(), "")).
+			When(extensions.Anonymously(spec.Post("/logout"))).
+			Then("the session ends and the operator is at the sign-in page").
+			ExpectStatus(http.StatusSeeOther).
+			ExpectHeader("Location", "/login").
+			ExpectFacts().
+			Expect(s.SessionEnded())
+	})
+
+	f.Run("the settings have the sign-out button", func(s *extensions.Scenario) {
+		s.Covers("ACCESS-1.3.6").
+			When(spec.Get("/settings").WithHeader("HX-Request", "true")).
+			Then("the operator can sign out from them").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts().
+			ExpectText(`#settings-panel form[method="post"][action="/logout"] button#sign-out`, "Sign out")
+	})
 
 	f.Run("the webhook needs no login", func(s *extensions.Scenario) {
 		s.Covers("ACCESS-1.2.1").
@@ -134,19 +256,9 @@ func TestAdminAccess(t *testing.T) {
 			ExpectFacts(snapshot(nil))
 	})
 
-	f.Run("the webhook with no admin login set", func(s *extensions.Scenario) {
-		s.Covers("ACCESS-1.2.1").
-			GivenNoAdminLogin().
-			Given(ourPR...).
-			When(extensions.Anonymously(delivery(nil))).
-			Then("the signed delivery is still accepted").
-			ExpectStatus(http.StatusNoContent).
-			ExpectFacts(snapshot(nil))
-	})
-
 	f.Run("the password stays out of a refusal", func(s *extensions.Scenario) {
 		s.Covers("ACCESS-2.1.1").
-			When(extensions.WithLogin(spec.Get("/repositories"), "admin", extensions.AdminPassword())).
+			When(extensions.WithLogin(spec.Post("/repositories/acme/api/run"), "admin", extensions.AdminPassword())).
 			Then("the refusal does not echo the password").
 			ExpectStatus(http.StatusUnauthorized).
 			ExpectFacts().

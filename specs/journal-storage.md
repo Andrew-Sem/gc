@@ -57,8 +57,9 @@ STORE-1.3.1. Wake-ups missed while `gc` was stopped are not made up: a start wri
 #### STORE-2.1. Closing them
 
 STORE-2.1.1. At start, before serving requests, `gc` writes for each running run an
-`AgentRunFinished` with its number and repository, the outcome "interrupted", and the time of
-this start. This covers a stop by a signal and a kill alike.
+`AgentRunFinished` with its number and repository, the outcome "interrupted", and the time of this
+start. A stop by a signal closes its runs itself (OPEN-2.8.1), so this covers the runs a kill or a
+crash left open.
 
 STORE-2.1.2. An interrupted run is not resumed or repeated. Its repository gets its next chance at
 the next wake-up.
@@ -96,4 +97,25 @@ STORE-3.2.2. A fact whose data is JSON `null` is a fact `gc` cannot parse.
 #### STORE-4.1. The journal file
 
 STORE-4.1.1. GitHub credentials, the OpenAI key, and the webhook secret never reach the journal
-file, even if GitHub returns a credential in an error response.
+file in plain text, even if GitHub returns a credential in an error response.
+
+#### STORE-4.2. The secret store
+
+STORE-4.2.1. `gc` keeps the secrets of the [setup contract](setup.md) in the journal file, in a
+table `secrets` apart from `facts`, each encrypted with AES-256-GCM under the master key. They
+are never facts: a replaced secret is gone, while a fact is forever.
+
+STORE-4.2.2. The master key is the SHA-256 of `GC_MASTER_KEY` when it is set. Without it, `gc`
+keeps 32 random bytes in the key file, the journal file's path followed by `.key`, creating it on
+first start, readable and writable only by its owner. So the journal file alone gives nobody the
+secrets when the master key lives elsewhere.
+
+STORE-4.2.3. Secrets survive a restart with the same master key.
+
+STORE-4.2.4. If the journal file holds secrets the master key cannot open, `gc` does not start: it
+exits with a non-zero status and prints "cannot open the secrets in" followed by the path, "with
+this master key". It does not drop or overwrite them.
+
+STORE-4.2.5. If the key file exists but does not hold 32 bytes, or cannot be read, `gc` does not
+start: it exits with a non-zero status and prints "cannot read the master key at" followed by the
+path.

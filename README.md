@@ -5,7 +5,7 @@ may ask a coding agent (Codex) to fix one thing in a connected repository and op
 a PR. Every 6 hours it merges the PRs whose required checks passed, and records why the others
 wait. It never closes a PR: a stuck one waits for a person.
 
-It is a single Go binary with an admin built on htmx, behind an HTTP Basic login. Every fact
+It is a single Go binary with an admin built on htmx, behind a sign-in page. Every fact
 goes into a SQLite journal.
 
 What it does and why: [specs/prd.md](specs/prd.md). Each feature has its own contract next to it
@@ -13,16 +13,23 @@ in [specs](specs), and the `*_test.go` files there are its executable specificat
 
 ## Run
 
-You need Go 1.26, [just](https://github.com/casey/just), the `codex` CLI on `PATH`, and a GitHub
-App installed on the repositories, with its webhook pointing at `/webhooks/github`.
+You need Go 1.26, [just](https://github.com/casey/just), and the `codex` CLI on `PATH`.
 
 ```sh
-cp .env.example .env   # fill in the App, the OpenAI key, the webhook secret and the admin login
-just run               # http://localhost:8080/repositories
-just check             # lint and specs
+just run      # prints: Setup: open http://localhost:8080/setup and enter the code XXXX-XXXX
+just check    # lint and specs
 ```
 
-`.env.example` lists every setting. `gc` refuses to start without one it needs.
+Open the address `gc` prints and enter the code. Setup then asks for an admin login, creates the
+GitHub App on your account or organization, and takes the OpenAI key. Nothing to edit by hand.
+
+GitHub sends webhooks only to an address it can reach. On your own machine, open `gc` through a
+tunnel such as `cloudflared tunnel --url http://localhost:8080` before you create the app; without
+one, `gc` still works, it just learns about PR changes at its next sweep.
+
+Secrets are stored encrypted in the journal. The master key is in `gc.db.key` next to it, or in
+`GC_MASTER_KEY` when you set it, which keeps it apart from the journal on a server.
+`.env.example` lists the optional settings.
 
 ## License
 

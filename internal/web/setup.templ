@@ -1,0 +1,315 @@
+package web
+
+import (
+	"strconv"
+
+	"github.com/Andrew-Sem/gc/ui"
+)
+
+templ setupView(form setupForm) {
+	@ui.Page("Setup", ui.Setup) {
+		@ui.Heading("Setup", "")
+		@setupProgress(form.status, form.openStep())
+		if form.problem != "" {
+			@ui.Alert() {
+				{ form.problem }
+			}
+		}
+		<div id="setup">
+			switch form.openStep() {
+				case "login":
+					@setupStep(form, "login", "Login", false) {
+						@loginForm(form)
+					}
+				case "github":
+					@setupStep(form, "github", "GitHub App", form.status.gitHub()) {
+						if form.status.gitHub() {
+							@appInstall(form)
+							@replaceApp(form)
+							@setupActions("", "") {
+								<a id="setup-next" href="/setup" class={ ui.Button(ui.Primary, ui.Regular) }>
+									Next
+									@ui.Icon(ui.IconNext, "")
+								</a>
+							}
+						} else if form.status.app {
+							@appToInstall(form)
+						} else {
+							@gitHubForm(form)
+						}
+					}
+				case "openai":
+					@setupStep(form, "openai", "OpenAI key", form.status.openAI) {
+						if form.status.openAI {
+							<p class="text-sm text-muted-foreground">A key is saved.</p>
+						}
+						@openAIForm("/setup?step=github", form.openAIBaseURL)
+					}
+			}
+		</div>
+	}
+}
+
+// setupProgress is one line per step: green when done, bright for the current one, dim ahead.
+// The name of the step on screen stands out, even when the operator went back.
+templ setupProgress(status setupStatus, open string) {
+	<ol id="setup-progress" class="grid grid-cols-3 gap-2">
+		for _, step := range setupSteps {
+			<li data-progress={ step.name } data-state={ status.state(step.name) } class="group flex flex-col gap-2">
+				<span class="h-1 rounded-full bg-muted group-data-[state=current]:bg-foreground group-data-[state=done]:bg-success"></span>
+				<span class={ "text-xs font-medium", templ.KV("text-foreground", step.name == open), templ.KV("text-muted-foreground", step.name != open) }>{ step.title }</span>
+			</li>
+		}
+	</ol>
+}
+
+// setupStep is one step of setup. In the wizard the progress bar names the step, so its title is
+// left to screen readers.
+templ setupStep(form setupForm, step, title string, done bool) {
+	<section
+		data-step={ step }
+		if done {
+			data-done
+		}
+		if form.status.current() == step {
+			data-current
+		}
+		class="flex flex-col gap-4 rounded-xl border bg-card p-6 text-card-foreground shadow-xs"
+	>
+		if form.status.done() {
+			<h2 class="flex items-center gap-2 font-semibold">
+				@ui.Icon(ui.IconCircleCheck, "size-5 text-success")
+				{ title }
+			</h2>
+		} else {
+			<h2 class="sr-only">{ title }</h2>
+		}
+		{ children... }
+	</section>
+}
+
+// setupActions is the row under a form: Back on the left when there is a step to go back to, the
+// action on the right.
+templ setupActions(back, backID string) {
+	<div class="flex items-center justify-between gap-3">
+		if back != "" {
+			<a id={ backID } href={ templ.SafeURL(back) } class={ ui.Button(ui.Ghost, ui.Regular) }>
+				@ui.Icon(ui.IconBack, "")
+				Back
+			</a>
+		} else {
+			<span></span>
+		}
+		{ children... }
+	</div>
+}
+
+templ field(label string) {
+	<label class="flex flex-col gap-2 text-sm font-medium">
+		{ label }
+		{ children... }
+	</label>
+}
+
+// loginForm is the login step in two halves: first the setup code alone, then, once the server
+// accepted it, the code locked and the login fields under it.
+templ loginForm(form setupForm) {
+	if form.code == "" {
+		<form id="setup-code" method="post" action="/setup/code" class="flex flex-col gap-4">
+			<div class="flex flex-col gap-2 text-sm font-medium">
+				<span id="setup-code-label">Setup code</span>
+				<ui-otp-input name="code" max-length="8" pattern="alphanumeric" required autofocus aria-labelledby="setup-code-label" class="block w-full">
+					<ui-otp-input-control>
+						<input name="code" required autofocus autocomplete="one-time-code" spellcheck="false" aria-labelledby="setup-code-label" aria-describedby="setup-code-hint"/>
+					</ui-otp-input-control>
+					@otpCells()
+				</ui-otp-input>
+				<span id="setup-code-hint" class="text-xs font-normal text-muted-foreground">Printed in gc's output at start.</span>
+			</div>
+			@setupActions("", "") {
+				<button class={ ui.Button(ui.Primary, ui.Regular) }>Continue</button>
+			}
+		</form>
+		<script>
+			document.querySelector("#setup-code ui-otp-input").addEventListener("valuecommit", (event) => event.target.closest("form").requestSubmit());
+			if (location.pathname !== "/setup") history.replaceState(null, "", "/setup");
+		</script>
+	} else {
+		<form id="setup-login" method="post" action="/setup/login" class="flex flex-col gap-4">
+			<div id="setup-code-accepted" class="flex flex-col gap-2 text-sm font-medium">
+				<div class="flex items-center justify-between gap-3">
+					<span id="setup-code-label">Setup code</span>
+					<span data-accepted class="flex items-center gap-1.5 text-xs text-success">
+						@ui.Icon(ui.IconCircleCheck, "size-4 shrink-0")
+						Code accepted
+					</span>
+				</div>
+				<ui-otp-input value={ codeChars(form.code) } max-length="8" pattern="alphanumeric" disabled aria-labelledby="setup-code-label" class="block w-full">
+					<ui-otp-input-control>
+						<input value={ codeChars(form.code) } disabled aria-labelledby="setup-code-label"/>
+					</ui-otp-input-control>
+					@otpCells()
+				</ui-otp-input>
+				<input type="hidden" name="code" value={ form.code }/>
+			</div>
+			@field("User") {
+				<input name="user" required autofocus autocomplete="username" value={ form.user } class={ ui.Input }/>
+			}
+			@field("Password") {
+				<input name="password" type="password" required minlength="12" autocomplete="new-password" placeholder="At least 12 characters" class={ ui.Input }/>
+			}
+			@setupActions("", "") {
+				<button class={ ui.Button(ui.Primary, ui.Regular) }>Save login</button>
+			}
+		</form>
+	}
+}
+
+templ otpCells() {
+	<div class="flex w-full items-center gap-2">
+		@otpGroup(0)
+		<ui-otp-input-separator class="text-muted-foreground">–</ui-otp-input-separator>
+		@otpGroup(4)
+	</div>
+}
+
+// otpGroup is four cells of the setup code, starting at the given index.
+templ otpGroup(first int) {
+	<ui-otp-input-group class="flex flex-1">
+		for i := first; i < first+4; i++ {
+			<ui-otp-input-slot
+				index={ strconv.Itoa(i) }
+				class="relative grid h-10 flex-1 place-items-center border-y border-r border-input bg-input/30 font-mono text-base uppercase first:rounded-l-md first:border-l last:rounded-r-md data-active:z-10 data-active:ring-2 data-active:ring-ring/50 data-disabled:border-success/50 data-disabled:bg-success/10"
+			></ui-otp-input-slot>
+		}
+	</ui-otp-input-group>
+}
+
+// appInstall is the installed app, with a link to change which repositories it reaches.
+templ appInstall(form setupForm) {
+	<div id="app-installed" class="flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-sm">
+		<span class="flex min-w-0 items-center gap-2">
+			@ui.Icon(ui.IconCircleCheck, "size-4 shrink-0 text-success")
+			<span class="truncate font-mono">{ form.status.slug }</span>
+		</span>
+		<a href={ templ.SafeURL(form.installURL()) } class={ ui.Button(ui.Outline, ui.Small) + " shrink-0" }>
+			Repositories
+			@ui.Icon(ui.IconExternal, "")
+		</a>
+	</div>
+}
+
+// appToInstall is the app GitHub created, which waits to be installed. GitHub comes back to the
+// setup page after the installation, and the page asks GitHub again.
+templ appToInstall(form setupForm) {
+	<div id="app-to-install" class="flex flex-col gap-4">
+		<div class="flex items-center gap-2 rounded-lg border px-3 py-2 text-sm">
+			@ui.Icon(ui.IconCircleCheck, "size-4 shrink-0 text-success")
+			<span class="truncate font-mono">{ form.status.slug }</span>
+			<span class="ml-auto shrink-0 text-xs text-muted-foreground">Created</span>
+		</div>
+		<p class="text-sm text-muted-foreground">Install the app on the repositories gc should work on. GitHub brings you back here.</p>
+		@setupActions("", "") {
+			<span class="flex items-center gap-2">
+				<a id="setup-check-install" href="/setup" class={ ui.Button(ui.Ghost, ui.Regular) }>Check again</a>
+				<a id="setup-install" href={ templ.SafeURL(form.installURL()) } class={ ui.Button(ui.Primary, ui.Regular) }>
+					Install on GitHub
+					@ui.Icon(ui.IconExternal, "")
+				</a>
+			</span>
+		}
+	</div>
+}
+
+templ replaceApp(form setupForm) {
+	<details class="text-sm">
+		<summary class="cursor-pointer font-medium text-muted-foreground hover:text-foreground">Replace the app</summary>
+		<div class="pt-4">
+			@gitHubForm(form)
+		</div>
+	</details>
+}
+
+templ gitHubForm(form setupForm) {
+	<form id="github-app" method="post" action="/setup/github" class="flex flex-col gap-4">
+		@field("Public address") {
+			<input name="public_url" required value={ form.publicURL } class={ ui.Input }/>
+		}
+		@field("Organization") {
+			<input name="organization" value={ form.organization } placeholder="Optional" autocomplete="off" aria-describedby="organization-hint" class={ ui.Input }/>
+			<span id="organization-hint" class="text-xs font-normal text-muted-foreground">Leave empty to create the app on your own account.</span>
+		}
+		if form.local() {
+			@localWarning()
+		}
+		@setupActions("", "") {
+			<button class={ ui.Button(ui.Primary, ui.Regular) }>Create GitHub App</button>
+		}
+	</form>
+}
+
+templ localWarning() {
+	@ui.Status() {
+		GitHub cannot reach a local address, so webhooks will not arrive. Use a tunnel, such as cloudflared or ngrok.
+	}
+}
+
+// openAIForm saves the key and the base URL it works with; back, when set, is where the Back
+// link leads.
+templ openAIForm(back, baseURL string) {
+	<form id="openai-key" method="post" action="/setup/openai" class="flex flex-col gap-4">
+		@field("OpenAI key") {
+			<input name="openai_api_key" type="password" required autocomplete="off" placeholder="sk-…" aria-describedby="openai-key-hint" class={ ui.Input }/>
+			<span id="openai-key-hint" class="text-xs font-normal text-muted-foreground">
+				Create one at
+				<a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener" class="underline underline-offset-4 hover:text-foreground">platform.openai.com/api-keys</a>.
+				gc checks it with OpenAI before saving.
+			</span>
+		}
+		@field("Base URL") {
+			<input name="openai_base_url" value={ baseURL } placeholder="https://api.openai.com/v1" autocomplete="off" aria-describedby="openai-base-url-hint" class={ ui.Input }/>
+			<span id="openai-base-url-hint" class="text-xs font-normal text-muted-foreground">Optional. Set it to use an OpenAI-compatible proxy, such as CLIProxyAPI.</span>
+		}
+		@setupActions(back, "setup-back") {
+			<button class={ ui.Button(ui.Primary, ui.Regular) }>Save key</button>
+		}
+	</form>
+}
+
+templ manifestView(page manifestPage) {
+	@ui.Page("Create the GitHub App", ui.Setup) {
+		@ui.Heading("Setup", "")
+		if !page.status.done() {
+			@setupProgress(page.status, "github")
+		}
+		@ui.Card("GitHub will ask to create an app with", "") {
+			<div class="flex flex-col gap-4 text-sm">
+				<ul id="app-permissions" class="flex flex-col gap-2">
+					for _, p := range appPermissions {
+						<li data-permission={ p.Name } class="flex flex-col">
+							<span><span class="font-mono">{ p.Name }</span><span class="text-muted-foreground">{ ": " + p.Access }</span></span>
+							<span data-why class="text-xs text-muted-foreground">{ p.Why }</span>
+						</li>
+					}
+				</ul>
+				<ul id="app-events" class="flex flex-col gap-2 border-t pt-4">
+					for _, e := range appEvents {
+						<li data-event={ e.Name } class="flex flex-col">
+							<span><span class="font-mono">{ e.Name }</span><span class="text-muted-foreground">{ " events" }</span></span>
+							<span data-why class="text-xs text-muted-foreground">{ e.Why }</span>
+						</li>
+					}
+				</ul>
+			</div>
+			<form id="github-manifest" method="post" action={ templ.SafeURL(page.action) }>
+				<input type="hidden" name="manifest" value={ page.manifest }/>
+				@setupActions("/setup?step=github", "setup-back") {
+					<button class={ ui.Button(ui.Primary, ui.Regular) }>
+						Continue to GitHub
+						@ui.Icon(ui.IconExternal, "")
+					</button>
+				}
+			</form>
+		}
+	}
+}

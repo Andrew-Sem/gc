@@ -22,8 +22,8 @@ func NormalizeBaseURL(submitted string) (string, bool) {
 	return parsed.Scheme + "://" + strings.ToLower(parsed.Host) + strings.TrimRight(parsed.EscapedPath(), "/"), true
 }
 
-func OpenAIBaseURL(facts []contract.Fact, fallback string) string {
-	value := fallback
+func OpenAIBaseURL(facts []contract.Fact) string {
+	value := ""
 	for _, f := range facts {
 		if changed, ok := f.(contract.SettingsChanged); ok {
 			value = changed.OpenAIBaseURL

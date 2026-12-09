@@ -8,65 +8,123 @@ import (
 	"github.com/Andrew-Sem/gc/ui"
 )
 
-templ repositoriesView(repositories []repositoryRow) {
-	<!DOCTYPE html>
-	@ui.Head()
-	<title>Repositories</title>
-	<h1>Repositories</h1>
-	<a href="/runs">Runs</a>
-	<a href="/pulls">Pull requests</a>
-	<a href="/settings">Instance settings</a>
-	@repositoriesPanel(repositories, panelState{})
+templ repositoriesView(repositories []repositoryRow, setupDone bool) {
+	@ui.Page("Repositories", ui.Repositories) {
+		@ui.Heading("Repositories", "Garbage Collector opens PRs and accepts webhooks only for these repositories.")
+		if setupDone {
+			@ui.Success() {
+				Setup is done. Connect a repository to start.
+			}
+		}
+		@repositoriesPanel(repositories, panelState{})
+	}
 }
 
 templ repositoriesPanel(repositories []repositoryRow, state panelState) {
-	<section id="repositories-panel" hx-target="#repositories-panel" hx-swap="outerHTML">
-		<form hx-post="/repositories">
-			<label>Repository <input name="repo" placeholder="owner/name" required/></label>
-			<button>Connect</button>
-		</form>
+	<section id="repositories-panel" hx-target="#repositories-panel" hx-swap="outerHTML" class="flex flex-col gap-4">
+		@ui.Card("", "") {
+			<form hx-post="/repositories" class="flex flex-col gap-3 sm:flex-row sm:items-end">
+				<label class="flex flex-1 flex-col gap-2 text-sm font-medium">
+					Repository
+					<input name="repo" placeholder="owner/name" required autocomplete="off" list="repository-options" class={ ui.Input }/>
+				</label>
+				<datalist id="repository-options" hx-get="/repositories/options" hx-trigger="load" hx-target="this" hx-swap="outerHTML"></datalist>
+				<button class={ ui.Button(ui.Primary, ui.Regular) }>
+					@ui.Icon(ui.IconPlus, "")
+					Connect
+				</button>
+			</form>
+		}
 		switch state.problem {
 			case noAccess:
-				<p role="alert">The app is not installed on this repository</p>
+				@ui.Alert() {
+					The app is not installed on this repository
+				}
 			case malformedName:
-				<p role="alert">Enter the repository as owner/name</p>
+				@ui.Alert() {
+					Enter the repository as owner/name
+				}
 			case githubSilent:
-				<p role="alert">Could not check access: GitHub did not respond</p>
+				@ui.Alert() {
+					Could not check access: GitHub did not respond
+				}
 			case tokenRejected:
-				<p role="alert">GitHub rejected the app. Check GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY_FILE.</p>
+				@ui.Alert() {
+					GitHub rejected the app. Check the GitHub App in <a href="/setup">setup</a>.
+				}
 			case githubFailed:
-				<p role="alert">Could not check access: GitHub failed. Try again later.</p>
+				@ui.Alert() {
+					Could not check access: GitHub failed. Try again later.
+				}
 			case rateLimited:
-				<p role="alert">GitHub rate limit reached. Try again later.</p>
+				@ui.Alert() {
+					GitHub rate limit reached. Try again later.
+				}
 			case moved:
-				<p role="alert">GitHub moved this repository. Enter its current name.</p>
+				@ui.Alert() {
+					GitHub moved this repository. Enter its current name.
+				}
 			case notConnected:
-				<p role="alert">This repository is not connected</p>
+				@ui.Alert() {
+					This repository is not connected
+				}
 			case noRoom:
-				<p role="status">{ fmt.Sprintf("No room: %d of %d PRs are open. Merge or close some, or raise the limit in the ", state.open, state.limit) }<a href={ templ.SafeURL(settingsPath(state.repository)) }>settings</a>.</p>
+				@ui.Status() {
+					{ fmt.Sprintf("No room: %d of %d PRs are open. Merge or close some, or raise the limit in the ", state.open, state.limit) }<a href={ templ.SafeURL(settingsPath(state.repository)) }>settings</a>.
+				}
 			case sweepRequested:
-				<p role="status">Sweep requested. Merged PRs show on GitHub.</p>
+				@ui.Status() {
+					Sweep requested. Merged PRs show on GitHub.
+				}
 			case alreadyRunning:
-				<p role="status">{ fmt.Sprintf("Already running: run %d. Follow it on the ", state.running) }<a href="/runs">runs page</a>.</p>
+				@ui.Status() {
+					{ fmt.Sprintf("Already running: run %d. Follow it on the ", state.running) }<a href="/runs">runs page</a>.
+				}
 			case alreadyRequested:
-				<p role="status">A run is already requested. Follow it on the <a href="/runs">runs page</a>.</p>
+				@ui.Status() {
+					A run is already requested. Follow it on the <a href="/runs">runs page</a>.
+				}
 			case runRequested:
-				<p role="status">Run requested. Follow it on the <a href="/runs">runs page</a>.</p>
+				@ui.Status() {
+					Run requested. Follow it on the <a href="/runs">runs page</a>.
+				}
 		}
 		@repositoryList(repositories)
 	</section>
 }
 
 templ repositoryList(repositories []repositoryRow) {
-	<ul id="repositories">
+	if len(repositories) == 0 {
+		@ui.Empty() {
+			No repositories yet. Connect one above.
+		}
+	}
+	<ul id="repositories" class="divide-y rounded-xl border bg-card shadow-xs empty:hidden">
 		for _, row := range repositories {
-			<li data-repository={ row.Name }>
-				{ row.Name }
-				{ settingsSummary(row.Settings) }
-				<button hx-post={ runPath(row.Name) }>Run now</button>
-				<button hx-post={ sweepPath(row.Name) }>Sweep now</button>
-				<button hx-post={ disconnectPath(row.Name) }>Disconnect</button>
-				<a href={ templ.SafeURL(settingsPath(row.Name)) }>Settings</a>
+			<li data-repository={ row.Name } class="flex flex-col gap-3 px-4 py-4 md:flex-row md:items-center md:justify-between">
+				<div class="flex min-w-0 flex-col gap-1">
+					<span class="truncate font-medium">{ row.Name }</span>
+					<span class="text-sm text-muted-foreground">{ settingsSummary(row.Settings) }</span>
+				</div>
+				{ " " }
+				<div class="flex flex-wrap items-center gap-2">
+					<button hx-post={ runPath(row.Name) } class={ ui.Button(ui.Primary, ui.Small) }>
+						@ui.Icon(ui.IconPlay, "")
+						Run now
+					</button>
+					<button hx-post={ sweepPath(row.Name) } class={ ui.Button(ui.Outline, ui.Small) }>
+						@ui.Icon(ui.IconSweep, "")
+						Sweep now
+					</button>
+					<button hx-post={ disconnectPath(row.Name) } class={ ui.Button(ui.Destructive, ui.Small) }>
+						@ui.Icon(ui.IconDisconnect, "")
+						Disconnect
+					</button>
+					<a href={ templ.SafeURL(settingsPath(row.Name)) } class={ ui.Button(ui.Ghost, ui.Small) }>
+						@ui.Icon(ui.IconSettings, "")
+						Settings
+					</a>
+				</div>
 			</li>
 		}
 	</ul>
@@ -81,4 +139,12 @@ func settingsSummary(settings domain.Settings) string {
 		summary += ", merges green PRs"
 	}
 	return summary
+}
+
+templ repositoryOptions(names []string) {
+	<datalist id="repository-options">
+		for _, name := range names {
+			<option value={ name }></option>
+		}
+	</datalist>
 }

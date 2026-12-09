@@ -21,7 +21,7 @@ func TestLaunchEnvironment(t *testing.T) {
 	l.GivenEnv("GC_ADDR", "no-port").GivenUnset("GITHUB_APP_ID")
 
 	env := l.environ()
-	for _, want := range []string{"GC_ADDR=no-port", "GC_WEBHOOK_SECRET=" + fakeWebhookSecret, "GITHUB_API_URL=" + l.apiURL, "GC_SPEC_KEPT=kept"} {
+	for _, want := range []string{"GC_ADDR=no-port", "GC_MASTER_KEY=" + fakeMasterKey, "GITHUB_API_URL=" + l.apiURL, "GC_SPEC_KEPT=kept"} {
 		if !slices.Contains(env, want) {
 			t.Errorf("environment has no %s", want)
 		}

@@ -1,0 +1,97 @@
+package ui
+
+// Card is a bordered block of the page. A title and description are optional.
+templ Card(title, description string) {
+	<div class="flex flex-col gap-4 rounded-xl border bg-card p-6 text-card-foreground shadow-xs">
+		if title != "" || description != "" {
+			<div class="flex flex-col gap-1">
+				if title != "" {
+					<h2 class="leading-none font-semibold">{ title }</h2>
+				}
+				if description != "" {
+					<p class="text-sm text-muted-foreground">{ description }</p>
+				}
+			</div>
+		}
+		{ children... }
+	</div>
+}
+
+// TableCard holds a table edge to edge inside a card border.
+templ TableCard() {
+	<div class="overflow-x-auto rounded-xl border bg-card shadow-xs">
+		{ children... }
+	</div>
+}
+
+// Alert says that the last action failed.
+templ Alert() {
+	<div role="alert" class="flex items-start gap-3 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive [&_a]:font-medium [&_a]:underline [&_a]:underline-offset-4">
+		@Icon(IconAlert, "mt-0.5 size-4")
+		<p>
+			{ children... }
+		</p>
+	</div>
+}
+
+// Status says what the last action did.
+templ Status() {
+	<div role="status" class="flex items-start gap-3 rounded-lg border bg-muted/50 px-4 py-3 text-sm [&_a]:font-medium [&_a]:underline [&_a]:underline-offset-4">
+		@Icon(IconInfo, "mt-0.5 size-4 text-muted-foreground")
+		<p>
+			{ children... }
+		</p>
+	</div>
+}
+
+// Success says something finished well.
+templ Success() {
+	<div role="status" class="flex items-start gap-3 rounded-lg border border-success/30 bg-success/10 px-4 py-3 text-sm [&_a]:font-medium [&_a]:underline [&_a]:underline-offset-4">
+		@Icon(IconCircleCheck, "mt-0.5 size-4 text-success")
+		<p>
+			{ children... }
+		</p>
+	</div>
+}
+
+// Empty fills a list or table that has nothing to show yet.
+templ Empty() {
+	<p class="rounded-xl border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
+		{ children... }
+	</p>
+}
+
+// SettingSection is a heading over setting rows split by lines, with no line under the heading.
+templ SettingSection(title string) {
+	<section class="flex flex-col">
+		<h3 class="pb-2 text-lg font-semibold">{ title }</h3>
+		<div class="flex flex-col divide-y">
+			{ children... }
+		</div>
+	</section>
+}
+
+// SettingRow is a setting with its name and an optional hint on the left and its control, whose
+// id is id, on the right; on a narrow screen the control goes under the name. The hint is
+// id-hint, for the control's aria-describedby.
+templ SettingRow(label, hint, id string) {
+	<div class="flex flex-col gap-2 py-3 sm:min-h-16 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+		<div class="flex min-w-0 flex-col gap-0.5">
+			<label for={ id } class="text-sm">{ label }</label>
+			if hint != "" {
+				<span id={ id + "-hint" } class="text-xs text-muted-foreground">{ hint }</span>
+			}
+		</div>
+		<div class="flex shrink-0 items-center gap-2 sm:justify-end">
+			{ children... }
+		</div>
+	</div>
+}
+
+// Saved says the form just above it saved, next to its button.
+templ Saved() {
+	<span role="status" class="flex items-center gap-1.5 text-sm text-success">
+		@Icon(IconCheck, "size-4")
+		Saved
+	</span>
+}

@@ -1,0 +1,57 @@
+package web
+
+import "github.com/Andrew-Sem/gc/ui"
+
+templ signInView(form signInForm) {
+	@ui.Page("Sign in", "") {
+		@ui.Heading("Sign in", "")
+		if form.problem != "" {
+			@ui.Alert() {
+				{ form.problem }
+			}
+		}
+		<form id="sign-in-form" method="post" action="/login" class="flex flex-col gap-4 rounded-xl border bg-card p-6 text-card-foreground shadow-xs">
+			<input type="hidden" name="next" value={ form.next }/>
+			@field("User") {
+				<input
+					name="user"
+					required
+					autocomplete="username"
+					value={ form.user }
+					if form.user == "" {
+						autofocus
+					}
+					class={ ui.Input }
+				/>
+			}
+			@field("Password") {
+				<input
+					name="password"
+					type="password"
+					required
+					autocomplete="current-password"
+					if form.user != "" {
+						autofocus
+					}
+					class={ ui.Input }
+				/>
+			}
+			@setupActions("", "") {
+				<button class={ ui.Button(ui.Primary, ui.Regular) }>Sign in</button>
+			}
+		</form>
+	}
+}
+
+// refusalView answers a request that is not a page, such as a form send whose session ended.
+templ refusalView(signIn string) {
+	@ui.Page("Sign in", "") {
+		@ui.Heading("Sign in", "")
+		<div class="flex flex-col gap-4 rounded-xl border bg-card p-6 text-card-foreground shadow-xs">
+			<p class="text-sm text-muted-foreground">Your session has ended. Sign in to continue.</p>
+			@setupActions("", "") {
+				<a id="sign-in" href={ templ.SafeURL(signIn) } class={ ui.Button(ui.Primary, ui.Regular) }>Sign in</a>
+			}
+		</div>
+	}
+}

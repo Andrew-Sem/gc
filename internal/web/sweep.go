@@ -15,7 +15,7 @@ import (
 const sweepEvery = 6
 
 func Sweep(ctx context.Context, deps contract.Dependencies) {
-	client := github.New(deps.GitHub)
+	client := github.New(appGitHub(deps))
 	for _, repository := range domain.ConnectedRepositories(deps.Journal.Facts()) {
 		if ctx.Err() != nil {
 			return

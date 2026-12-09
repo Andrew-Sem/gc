@@ -23,6 +23,12 @@ type fakeAgent struct {
 	worksFor    time.Duration
 }
 
+// errStoppedAgent is what the fake agent says when its run is stopped, as Codex's last error.
+var errStoppedAgent = errors.New("the agent was stopped: Reconnecting... 2/5 (429 Too Many Requests)")
+
+// StoppedAgentReason is the reason a stopped run of the fake agent carries.
+const StoppedAgentReason = "the agent was stopped: Reconnecting... 2/5 (429 Too Many Requests)"
+
 func (a *fakeAgent) Work(ctx context.Context, task contract.AgentTask) (contract.AgentResult, error) {
 	a.mu.Lock()
 	a.asked = append(a.asked, task.Repository)
@@ -30,12 +36,12 @@ func (a *fakeAgent) Work(ctx context.Context, task contract.AgentTask) (contract
 	a.mu.Unlock()
 	if a.hangs {
 		<-ctx.Done()
-		return contract.AgentResult{}, ctx.Err()
+		return contract.AgentResult{Tokens: a.tokens}, errStoppedAgent
 	}
 	select {
 	case <-time.After(a.worksFor):
 	case <-ctx.Done():
-		return contract.AgentResult{}, ctx.Err()
+		return contract.AgentResult{Tokens: a.tokens}, errStoppedAgent
 	}
 	if a.fails {
 		return contract.AgentResult{Explanation: a.explanation, Tokens: a.tokens}, errors.New("the agent failed")

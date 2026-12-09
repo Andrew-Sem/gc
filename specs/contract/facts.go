@@ -104,6 +104,24 @@ type SettingsChanged struct {
 	At            time.Time
 }
 
+type LoginSaved struct {
+	At time.Time
+}
+
+type GitHubAppCreated struct {
+	AppID string
+	Slug  string
+	At    time.Time
+}
+
+type GitHubAppInstalled struct {
+	At time.Time
+}
+
+type OpenAIKeySaved struct {
+	At time.Time
+}
+
 type AdmissionDeclined struct {
 	Repository string
 	Open       int
@@ -152,8 +170,10 @@ type AgentRunFinished struct {
 	Outcome     Outcome
 	Number      int
 	Explanation string
-	Tokens      TokenUsage
-	At          time.Time
+	// Reason is why a failed run failed.
+	Reason string
+	Tokens TokenUsage
+	At     time.Time
 }
 
 func (RepositoryConnected) fact()       {}
@@ -173,3 +193,7 @@ func (SweepRequested) fact()            {}
 func (CheckRunStateChanged) fact()      {}
 func (RequiredChecksObserved) fact()    {}
 func (SettingsChanged) fact()           {}
+func (LoginSaved) fact()                {}
+func (GitHubAppCreated) fact()          {}
+func (GitHubAppInstalled) fact()        {}
+func (OpenAIKeySaved) fact()            {}

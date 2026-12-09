@@ -88,6 +88,7 @@ func answerWithout(field string) string {
 }
 
 func TestRunAgent(t *testing.T) {
+	t.Parallel()
 	f := extensions.NewFeature(t, "run-agent.md")
 
 	f.RunAgent("hand over a change", func(s *extensions.AgentRun) {
@@ -424,13 +425,25 @@ func TestRunAgent(t *testing.T) {
 	f.RunAgent("keep secrets away from the agent", func(s *extensions.AgentRun) {
 		s.Covers("AGENT-2.2.1", "AGENT-2.2.3").
 			GivenInstallationToken("spec-github-token").
-			GivenEnv("GC_WEBHOOK_SECRET", "spec-webhook-secret").
-			GivenEnv("OPENAI_API_KEY", "spec-openai-key").
+			GivenEnv("GC_MASTER_KEY", "spec-master-key").
+			GivenOpenAIKey("spec-openai-key").
 			GivenRepositoryWithCommits(1).
 			WhenAgentRuns().
 			Then("only the OpenAI key reaches the agent").
-			ExpectAgentEnvWithout("GITHUB_APP_PRIVATE_KEY_FILE", "GC_WEBHOOK_SECRET").
+			ExpectAgentEnvWithout(extensions.AppKeyLine(), "spec-webhook-secret", "spec-master-key").
 			ExpectAgentEnv("CODEX_API_KEY", "spec-openai-key")
+	})
+
+	f.RunAgent("a run before setup is done fails at once", func(s *extensions.AgentRun) {
+		s.Covers("AGENT-2.2.7").
+			GivenNoOpenAIKey().
+			GivenRepositoryWithCommits(1).
+			WhenAgentRuns().
+			Then("the run fails before it asks GitHub anything, and Codex does not start").
+			ExpectFailure().
+			ExpectFailureReason("setup is not finished").
+			ExpectAgentNotStarted().
+			ExpectGitHubNotAsked()
 	})
 
 	f.RunAgent("use a local proxy instead of OpenAI", func(s *extensions.AgentRun) {
@@ -493,7 +506,7 @@ func TestRunAgent(t *testing.T) {
 			ExpectAgentLeftNothing()
 	})
 
-	f.RunAgent("no token in the working copy", func(s *extensions.AgentRun) {
+	f.RunAgentOnRealGit("no token in the working copy", func(s *extensions.AgentRun) {
 		s.Covers("AGENT-2.2.2").
 			GivenInstallationToken("spec-github-token").
 			GivenRepositoryWithCommits(1).
@@ -582,7 +595,7 @@ func TestRunAgent(t *testing.T) {
 	f.RunAgent("no secrets in the explanation", func(s *extensions.AgentRun) {
 		s.Covers("AGENT-3.2.5").
 			GivenInstallationToken("spec-github-token").
-			GivenEnv("OPENAI_API_KEY", "spec-openai-key").
+			GivenOpenAIKey("spec-openai-key").
 			GivenRepositoryWithCommits(1).
 			GivenAgentAnswers(answerWith(map[string]string{
 				"finding":             "I saw spec-github-token.",
@@ -725,7 +738,7 @@ func TestRunAgent(t *testing.T) {
 	f.RunAgent("a reason keeps the secrets out", func(s *extensions.AgentRun) {
 		s.Covers("AGENT-3.3.4").
 			GivenInstallationToken("spec-github-token").
-			GivenEnv("OPENAI_API_KEY", "spec-openai-key").
+			GivenOpenAIKey("spec-openai-key").
 			GivenRepositoryWithCommits(1).
 			GivenAgentFailsWith("bad spec-github-token and spec-openai-key").
 			WhenAgentRuns().
@@ -735,9 +748,67 @@ func TestRunAgent(t *testing.T) {
 			ExpectFailureReasonWithout("spec-github-token", "spec-openai-key")
 	})
 
+	retrying := `{"type":"error","message":"Reconnecting... 2/5 (stream disconnected before completion: 429 Too Many Requests)"}`
+
+	f.RunAgent("the last error Codex reported is the reason", func(s *extensions.AgentRun) {
+		s.Covers("AGENT-3.3.5").
+			GivenRepositoryWithCommits(1).
+			GivenAgentPrints(
+				`{"type":"item.completed","item":{"id":"item_0","type":"error","message":"a deprecated setting"}}`,
+				`{"type":"error","message":"Reconnecting... 1/5 (connection refused)"}`,
+				retrying,
+			).
+			GivenAgentFailsWith("ERROR codex_api: failed to connect").
+			WhenAgentRuns().
+			Then("the reason is the last error event, not a warning, an earlier event, or the error output").
+			ExpectFailure().
+			ExpectFailureReason("Reconnecting... 2/5 (stream disconnected before completion: 429 Too Many Requests)").
+			ExpectFailureReasonWithout("1/5", "a deprecated setting", "failed to connect")
+	})
+
+	f.RunAgentOnRealGit("a refused request stops the run at once", func(s *extensions.AgentRun) {
+		s.Covers("AGENT-3.3.6").
+			GivenRepositoryWithCommits(1).
+			GivenAgentPrints(
+				`{"type":"turn.completed","usage":{"input_tokens":1200,"cached_input_tokens":900,"output_tokens":57}}`,
+				`{"type":"error","message":"Reconnecting... 1/5 (exceeded retry limit, last status: 429 Too Many Requests)"}`,
+			).
+			GivenAgentHangsWithChildProcess().
+			WhenAgentRuns().
+			Then("the run fails with the refusal instead of waiting, and Codex is gone").
+			ExpectFailure().
+			ExpectFailureReasonExactly("the agent failed: Reconnecting... 1/5 (exceeded retry limit, last status: 429 Too Many Requests)").
+			ExpectTokens(contract.TokenUsage{Input: 1200, Cached: 900, Output: 57}).
+			ExpectAgentLeftNothing()
+	})
+
+	f.RunAgent("a server error does not stop the run", func(s *extensions.AgentRun) {
+		s.Covers("AGENT-3.3.6").
+			GivenRepositoryWithCommits(1).
+			GivenAgentPrints(`{"type":"error","message":"Reconnecting... 1/5 (exceeded retry limit, last status: 503 Service Unavailable)"}`).
+			GivenAgentAnswers(`{"slug":"","title":"","description":"","finding":"","fix":"","proof":"","risk":""}`).
+			WhenAgentRuns().
+			Then("Codex goes on, and the run ends as Codex ends it").
+			ExpectNoChange()
+	})
+
+	f.RunAgent("the last error keeps the secrets out", func(s *extensions.AgentRun) {
+		s.Covers("AGENT-3.3.4", "AGENT-3.3.5").
+			GivenInstallationToken("spec-github-token").
+			GivenOpenAIKey("spec-openai-key").
+			GivenRepositoryWithCommits(1).
+			GivenAgentPrints(`{"type":"error","message":"bad spec-github-token and spec-openai-key"}`).
+			GivenAgentExitsWithError().
+			WhenAgentRuns().
+			Then("the reason stays, the secrets do not").
+			ExpectFailure().
+			ExpectFailureReason("bad ").
+			ExpectFailureReasonWithout("spec-github-token", "spec-openai-key")
+	})
+
 	f.RunAgent("a secret at the cut leaves no piece in the reason", func(s *extensions.AgentRun) {
 		s.Covers("AGENT-3.3.3", "AGENT-3.3.4").
-			GivenEnv("OPENAI_API_KEY", "spec-openai-key").
+			GivenOpenAIKey("spec-openai-key").
 			GivenRepositoryWithCommits(1).
 			GivenAgentFailsWith("spec-openai-key"+strings.Repeat("x", 995)).
 			WhenAgentRuns().
@@ -769,7 +840,7 @@ func TestRunAgent(t *testing.T) {
 			ExpectBranches(0, "gc/")
 	})
 
-	f.RunAgent("kill the agent and its processes when stopped", func(s *extensions.AgentRun) {
+	f.RunAgentOnRealGit("kill the agent and its processes when stopped", func(s *extensions.AgentRun) {
 		s.Covers("AGENT-3.4.1", "AGENT-1.2.1").
 			GivenRepositoryWithCommits(1).
 			GivenAgentHangsWithChildProcess().
@@ -779,11 +850,36 @@ func TestRunAgent(t *testing.T) {
 			ExpectAgentLeftNothing()
 	})
 
-	f.RunAgent("a stalled clone does not hold a stopped run", func(s *extensions.AgentRun) {
+	f.RunAgentOnRealGit("a stopped run says what Codex reported last", func(s *extensions.AgentRun) {
+		s.Covers("AGENT-3.4.3").
+			GivenRepositoryWithCommits(1).
+			GivenAgentPrints(
+				`{"type":"turn.completed","usage":{"input_tokens":1200,"cached_input_tokens":900,"output_tokens":57}}`,
+				retrying,
+			).
+			GivenAgentHangsWithChildProcess().
+			WhenAgentRunIsStopped().
+			Then("the reason has the last error, and the finished turn's tokens come back").
+			ExpectFailure().
+			ExpectFailureReason("the agent was stopped: Reconnecting... 2/5 (stream disconnected before completion: 429 Too Many Requests)").
+			ExpectTokens(contract.TokenUsage{Input: 1200, Cached: 900, Output: 57})
+	})
+
+	f.RunAgentOnRealGit("a stopped run with nothing reported", func(s *extensions.AgentRun) {
+		s.Covers("AGENT-3.4.3").
+			GivenRepositoryWithCommits(1).
+			GivenAgentHangsWithChildProcess().
+			WhenAgentRunIsStopped().
+			Then("the reason says only that it was stopped").
+			ExpectFailure().
+			ExpectFailureReasonExactly("the agent was stopped")
+	})
+
+	f.RunAgentOnRealGit("a stalled clone does not hold a stopped run", func(s *extensions.AgentRun) {
 		s.Covers("AGENT-3.4.2").
 			GivenRepositoryWithCommits(1).
 			GivenCloneStalls().
-			WhenRunIsStoppedAfter(time.Second).
+			WhenAgentRunIsStopped().
 			Then("the run ends without an answer from the remote").
 			ExpectFailure().
 			ExpectAgentNotStarted()
@@ -800,7 +896,7 @@ func TestRunAgent(t *testing.T) {
 			ExpectBranches(0, "gc/")
 	})
 
-	f.RunAgent("the report reaches the branch when the repository ignores it", func(s *extensions.AgentRun) {
+	f.RunAgentOnRealGit("the report reaches the branch when the repository ignores it", func(s *extensions.AgentRun) {
 		s.Covers("AGENT-3.5.7").
 			GivenRepositoryFile(".gitignore", "docs/\n").
 			GivenRepositoryWithCommits(1).
@@ -824,7 +920,7 @@ func TestRunAgent(t *testing.T) {
 			ExpectReport("dead-code", report)
 	})
 
-	f.RunAgent("a link in place of the report does not reach git settings", func(s *extensions.AgentRun) {
+	f.RunAgentOnRealGit("a link in place of the report does not reach git settings", func(s *extensions.AgentRun) {
 		s.Covers("AGENT-3.5.9", "AGENT-4.1.1").
 			GivenRepositoryWithCommits(1).
 			GivenAgentChanges("cleaned.txt", "clean").
@@ -907,7 +1003,7 @@ func TestRunAgent(t *testing.T) {
 			return "mkdir .git/agent-hooks; for hook in " + everyHook + "; do cp " + s.CommandPath() + " .git/agent-hooks/$hook; done; git config core.hooksPath .git/agent-hooks"
 		}},
 	} {
-		f.RunAgent("git settings from the agent have no effect: "+tt.name, func(s *extensions.AgentRun) {
+		f.RunAgentOnRealGit("git settings from the agent have no effect: "+tt.name, func(s *extensions.AgentRun) {
 			s.Covers("AGENT-4.1.1").
 				GivenRepositoryWithCommits(1).
 				GivenAgentChanges("cleaned.txt", "clean").
@@ -920,7 +1016,7 @@ func TestRunAgent(t *testing.T) {
 		})
 	}
 
-	f.RunAgent("a push address from the agent has no effect", func(s *extensions.AgentRun) {
+	f.RunAgentOnRealGit("a push address from the agent has no effect", func(s *extensions.AgentRun) {
 		s.Covers("AGENT-4.1.1").
 			GivenRepositoryWithCommits(1).
 			GivenAnotherRepositoryOnTheRemote().
@@ -945,7 +1041,7 @@ func TestRunAgent(t *testing.T) {
 			ExpectBranches(0, "gc/")
 	})
 
-	f.RunAgent("settings of a nested repository run nothing", func(s *extensions.AgentRun) {
+	f.RunAgentOnRealGit("settings of a nested repository run nothing", func(s *extensions.AgentRun) {
 		s.Covers("AGENT-4.2.1", "AGENT-4.2.2").
 			GivenRepositoryWithCommits(1).
 			GivenRepositoryWithGitlink().

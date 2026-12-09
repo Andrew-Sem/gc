@@ -1,0 +1,10 @@
+package ui
+
+// Icon draws an icon in the color of the text around it. Class sets its size, size-4 by default.
+templ Icon(name IconName, class string) {
+	if class == "" {
+		@templ.Raw(iconSVG(name, "size-4 shrink-0"))
+	} else {
+		@templ.Raw(iconSVG(name, "shrink-0 "+class))
+	}
+}

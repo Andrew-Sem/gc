@@ -14,7 +14,8 @@ boundary trusts only requests signed with the instance's webhook secret.
 **Webhook path** — `POST /webhooks/github`. The operator points every repository's webhook at
 it.
 
-**Webhook secret** — the value of `GC_WEBHOOK_SECRET` (see the [launch contract](launch.md)).
+**Webhook secret** — the webhook secret of the GitHub App saved in setup (see the
+[setup contract](setup.md)).
 The operator sets the same value in each repository's webhook settings.
 
 **Valid signature** — the `X-Hub-Signature-256` header equals `sha256=` followed by the
@@ -64,6 +65,9 @@ signature".
 
 HOOK-1.2.2. The signature is checked before anything else: a request with a wrong signature
 gets 401 even if its body is not JSON or its delivery ID was seen before.
+
+HOOK-1.2.3. Without a GitHub App, every request is rejected like one with a wrong signature:
+no secret means nothing can be signed.
 
 ### HOOK-2. Deliveries
 

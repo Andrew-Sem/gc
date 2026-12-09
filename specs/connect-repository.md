@@ -30,8 +30,16 @@ the list and, if something went wrong, an error message.
 
 REPO-1.1.1. The repositories page shows a connect form with a single `owner/name` field.
 
-REPO-1.1.2. Pages include the shared interface head `ui.Head` (htmx and its response rules),
-and the application serves the files of `ui.Static` under `/static/`.
+REPO-1.1.3. The field suggests the repositories the GitHub App reaches: it is tied to the list
+`#repository-options`, which loads `GET /repositories/options`. That answers 200 with
+`datalist#repository-options` holding an `option` for each repository that GitHub lists for the
+app's installations (`GET /app/installations`, then `GET /installation/repositories` with a token
+of each installation) and that is not connected, sorted by name. When GitHub fails, the list is
+empty and the field still takes any name. Loading it writes nothing.
+
+REPO-1.1.2. Pages include the shared interface head `ui.Head` (htmx and its response rules, the
+stylesheet, and the ui-sdk loader), and the application serves the files of `ui.Static` under
+`/static/`.
 
 #### REPO-1.2. The access check passes
 
@@ -101,7 +109,7 @@ repository follows REPO-1.4.
 #### REPO-1.8. GitHub rejects the app
 
 REPO-1.8.1. If GitHub rejects the app's credentials, no fact is written, and the page shows the
-error "GitHub rejected the app. Check GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY_FILE."
+error "GitHub rejected the app. Check the GitHub App in setup."
 (response 502).
 
 REPO-1.8.2. GitHub rejects the app's credentials when it answers 401.

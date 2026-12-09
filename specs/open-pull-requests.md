@@ -159,6 +159,11 @@ gave.
 OPEN-2.4.4. If GitHub does not create the PR, the log has a line with the repository and the status
 GitHub answered.
 
+OPEN-2.4.5. `AgentRunFinished` with the outcome "failed" carries the reason: the same text the log
+line of OPEN-2.4.3 or OPEN-2.4.4 has after the repository, so the operator sees it without the log.
+One with the outcome "timed out" or "interrupted" carries the reason the stopped agent gave
+(AGENT-3.4.3), when it gave one. Facts with the outcomes "PR" and "no PR" carry no reason.
+
 #### OPEN-2.5. The run limit
 
 OPEN-2.5.1. A run that reaches the run limit is stopped, `gc` does not ask GitHub to create a PR,
@@ -176,8 +181,18 @@ its run ended with `gc`, and the tokens it used are unknown.
 
 #### OPEN-2.7. Secrets in the log
 
-OPEN-2.7.1. No GitHub credential reaches the log during a run, on the way to the clone URL or to
+OPEN-2.7.1. No GitHub credential reaches the log or the reason of a failed run during a run, on the way to the clone URL or to
 creating the PR, even if GitHub quotes one in a malformed answer or a broken redirect.
+
+#### OPEN-2.8. Stopping
+
+OPEN-2.8.1. On a stop signal, `gc` stops every working run and, before it exits, writes for each an
+`AgentRunFinished` with the outcome "interrupted", the time of the stop, the tokens the run
+returned, and its reason (OPEN-2.4.5). A run stopped while GitHub creates its PR is "interrupted"
+too, with the reason "gc stopped while GitHub was creating the PR", unless GitHub created it first.
+
+OPEN-2.8.2. Runs a stop cuts off together are closed in the order of their numbers, so the journal
+reads the same every time.
 
 ### OPEN-3. Running now
 

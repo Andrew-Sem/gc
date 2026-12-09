@@ -12,6 +12,7 @@ import (
 )
 
 func TestOpenPullRequests(t *testing.T) {
+	t.Parallel()
 	at := func(clock string) time.Time { return extensions.At("2000-01-01 " + clock) }
 	f := extensions.NewFeature(t, "open-pull-requests.md")
 
@@ -331,6 +332,8 @@ func TestOpenPullRequests(t *testing.T) {
 				contract.AdmissionApproved{Repository: "acme/api"},
 				contract.AgentRunStarted{Run: 1, Repository: "acme/web", At: at("00:00")},
 				contract.AgentRunStarted{Run: 2, Repository: "acme/api", At: at("00:00")},
+				contract.AgentRunFinished{Run: 1, Repository: "acme/web", Outcome: contract.OutcomeInterrupted, Reason: extensions.StoppedAgentReason, At: at("00:01")},
+				contract.AgentRunFinished{Run: 2, Repository: "acme/api", Outcome: contract.OutcomeInterrupted, Reason: extensions.StoppedAgentReason, At: at("00:01")},
 			).
 			Expect(s.AgentAsked("acme/api", "acme/web"))
 	})
@@ -346,7 +349,7 @@ func TestOpenPullRequests(t *testing.T) {
 	})
 
 	f.Run("runs of different repositories work alongside each other", func(s *extensions.Scenario) {
-		s.Covers("OPEN-2.1.3", "OPEN-2.1.4", "OPEN-2.1.5").
+		s.Covers("OPEN-2.1.3", "OPEN-2.1.4", "OPEN-2.1.5", "OPEN-2.8.2").
 			Given(contract.RepositoryConnected{FullName: "acme/api"}, contract.RepositoryConnected{FullName: "acme/web"}).
 			GivenAgentHangs().
 			WhenRunning("14:59", 2*time.Minute).
@@ -356,6 +359,8 @@ func TestOpenPullRequests(t *testing.T) {
 				contract.AdmissionApproved{Repository: "acme/api"},
 				contract.AgentRunStarted{Run: 1, Repository: "acme/web", At: at("15:00")},
 				contract.AgentRunStarted{Run: 2, Repository: "acme/api", At: at("15:00")},
+				contract.AgentRunFinished{Run: 1, Repository: "acme/web", Outcome: contract.OutcomeInterrupted, Reason: extensions.StoppedAgentReason, At: at("15:01")},
+				contract.AgentRunFinished{Run: 2, Repository: "acme/api", Outcome: contract.OutcomeInterrupted, Reason: extensions.StoppedAgentReason, At: at("15:01")},
 			).
 			Expect(s.AgentAsked("acme/api", "acme/web"))
 	})
@@ -370,6 +375,7 @@ func TestOpenPullRequests(t *testing.T) {
 				contract.AdmissionApproved{Repository: "acme/api"},
 				contract.AgentRunStarted{Run: 1, Repository: "acme/api", At: at("15:00")},
 				contract.AdmissionDeclined{Repository: "acme/api", Running: 1},
+				contract.AgentRunFinished{Run: 1, Repository: "acme/api", Outcome: contract.OutcomeInterrupted, Reason: extensions.StoppedAgentReason, At: at("16:01")},
 			).
 			Expect(s.AgentAsked("acme/api"))
 	})
@@ -389,6 +395,7 @@ func TestOpenPullRequests(t *testing.T) {
 				contract.AdmissionDeclined{Repository: "acme/api", Running: 1},
 				contract.RunRequested{Repository: "acme/api"},
 				contract.AdmissionDeclined{Repository: "acme/api", Running: 1},
+				contract.AgentRunFinished{Run: 1, Repository: "acme/api", Outcome: contract.OutcomeInterrupted, Reason: extensions.StoppedAgentReason, At: at("15:32")},
 			).
 			Expect(s.AgentAsked("acme/api"))
 	})
@@ -407,6 +414,7 @@ func TestOpenPullRequests(t *testing.T) {
 				contract.AgentRunStarted{Run: 1, Repository: "acme/api", At: at("15:30")},
 				contract.RunRequested{Repository: "acme/api"},
 				contract.AdmissionDeclined{Repository: "acme/api", Running: 1},
+				contract.AgentRunFinished{Run: 1, Repository: "acme/api", Outcome: contract.OutcomeInterrupted, Reason: extensions.StoppedAgentReason, At: at("15:31")},
 			).
 			Expect(s.AgentAsked("acme/api"))
 	})
@@ -464,6 +472,7 @@ func TestOpenPullRequests(t *testing.T) {
 				contract.AgentRunFinished{Run: 1, Repository: "acme/api", Outcome: contract.OutcomeNoPR, At: at("15:30")},
 				contract.AdmissionApproved{Repository: "acme/api"},
 				contract.AgentRunStarted{Run: 2, Repository: "acme/api", At: at("16:00")},
+				contract.AgentRunFinished{Run: 2, Repository: "acme/api", Outcome: contract.OutcomeInterrupted, Reason: extensions.StoppedAgentReason, At: at("16:01")},
 			)
 	})
 
@@ -527,7 +536,7 @@ func TestOpenPullRequests(t *testing.T) {
 	})
 
 	f.Run("a failed run carries no explanation", func(s *extensions.Scenario) {
-		s.Covers("OPEN-2.3.2").
+		s.Covers("OPEN-2.3.2", "OPEN-2.4.5").
 			Given(contract.RepositoryConnected{FullName: "acme/api"}).
 			GivenAgentExplains("## Finding\n\nStray text.").
 			GivenAgentFails().
@@ -536,7 +545,7 @@ func TestOpenPullRequests(t *testing.T) {
 			ExpectFacts(
 				contract.AdmissionApproved{Repository: "acme/api"},
 				contract.AgentRunStarted{Run: 1, Repository: "acme/api", At: at("00:00")},
-				contract.AgentRunFinished{Run: 1, Repository: "acme/api", Outcome: contract.OutcomeFailed, At: at("00:00")},
+				contract.AgentRunFinished{Run: 1, Repository: "acme/api", Outcome: contract.OutcomeFailed, Reason: "the agent failed", At: at("00:00")},
 			)
 	})
 
@@ -545,12 +554,13 @@ func TestOpenPullRequests(t *testing.T) {
 		given   func(*extensions.Scenario) *extensions.Scenario
 		outcome contract.Outcome
 		number  int
+		reason  string
 	}{
 		{"a run with a PR", func(s *extensions.Scenario) *extensions.Scenario {
 			return s.GivenAgentChanges("gc/run-1", "Remove dead code", "The helper has no callers.").GivenGitHubCreatesPR(42)
-		}, contract.OutcomePR, 42},
-		{"a run without a PR", func(s *extensions.Scenario) *extensions.Scenario { return s }, contract.OutcomeNoPR, 0},
-		{"a failed run", func(s *extensions.Scenario) *extensions.Scenario { return s.GivenAgentFails() }, contract.OutcomeFailed, 0},
+		}, contract.OutcomePR, 42, ""},
+		{"a run without a PR", func(s *extensions.Scenario) *extensions.Scenario { return s }, contract.OutcomeNoPR, 0, ""},
+		{"a failed run", func(s *extensions.Scenario) *extensions.Scenario { return s.GivenAgentFails() }, contract.OutcomeFailed, 0, "the agent failed"},
 	} {
 		f.Run(tt.name+" records its tokens", func(s *extensions.Scenario) {
 			tokens := contract.TokenUsage{Input: 1200, Cached: 900, Output: 57}
@@ -561,13 +571,42 @@ func TestOpenPullRequests(t *testing.T) {
 			if tt.number != 0 {
 				facts = append(facts, contract.PrCreated{Repository: "acme/api", Number: tt.number})
 			}
-			facts = append(facts, contract.AgentRunFinished{Run: 1, Repository: "acme/api", Outcome: tt.outcome, Number: tt.number, Tokens: tokens, At: at("00:00")})
+			facts = append(facts, contract.AgentRunFinished{Run: 1, Repository: "acme/api", Outcome: tt.outcome, Number: tt.number, Reason: tt.reason, Tokens: tokens, At: at("00:00")})
 			tt.given(s.Covers("OPEN-2.6.2").Given(contract.RepositoryConnected{FullName: "acme/api"}).GivenAgentUses(tokens)).
 				WhenWokenUpFor(time.Minute).
 				Then("the end of the run carries the tokens").
 				ExpectFacts(facts...)
 		})
 	}
+
+	f.Run("a stop closes the working run with what it knows", func(s *extensions.Scenario) {
+		tokens := contract.TokenUsage{Input: 1200, Cached: 900, Output: 57}
+		s.Covers("OPEN-2.4.5", "OPEN-2.6.2", "OPEN-2.8.1").
+			Given(contract.RepositoryConnected{FullName: "acme/api"}).
+			GivenAgentHangs().
+			GivenAgentUses(tokens).
+			WhenRunning("14:59", 3*time.Minute).
+			Then("gc writes the run as interrupted at the stop, with its tokens and the agent's last words").
+			ExpectFacts(
+				contract.AdmissionApproved{Repository: "acme/api"},
+				contract.AgentRunStarted{Run: 1, Repository: "acme/api", At: at("15:00")},
+				contract.AgentRunFinished{Run: 1, Repository: "acme/api", Outcome: contract.OutcomeInterrupted, Reason: extensions.StoppedAgentReason, Tokens: tokens, At: at("15:02")},
+			)
+	})
+
+	f.Run("a stop while GitHub creates the PR", func(s *extensions.Scenario) {
+		s.Covers("OPEN-2.8.1").
+			Given(contract.RepositoryConnected{FullName: "acme/api"}).
+			GivenAgentChanges("gc/run-1", "Remove dead code", "The helper has no callers.").
+			GivenGitHubHangs().
+			WhenWokenUpFor(30*time.Second).
+			Then("the run is interrupted, not failed, and no PR is counted").
+			ExpectFacts(
+				contract.AdmissionApproved{Repository: "acme/api"},
+				contract.AgentRunStarted{Run: 1, Repository: "acme/api", At: at("00:00")},
+				contract.AgentRunFinished{Run: 1, Repository: "acme/api", Outcome: contract.OutcomeInterrupted, Reason: "gc stopped while GitHub was creating the PR", At: at("00:00").Add(30 * time.Second)},
+			)
+	})
 
 	f.Run("an interrupted run records no tokens", func(s *extensions.Scenario) {
 		s.Covers("OPEN-2.6.2").
@@ -582,7 +621,7 @@ func TestOpenPullRequests(t *testing.T) {
 	})
 
 	f.Run("no PR when the agent fails", func(s *extensions.Scenario) {
-		s.Covers("OPEN-2.4.1").
+		s.Covers("OPEN-2.4.1", "OPEN-2.4.5").
 			Given(contract.RepositoryConnected{FullName: "acme/api"}).
 			GivenAgentFails().
 			WhenWokenUpFor(time.Minute).
@@ -590,13 +629,13 @@ func TestOpenPullRequests(t *testing.T) {
 			ExpectFacts(
 				contract.AdmissionApproved{Repository: "acme/api"},
 				contract.AgentRunStarted{Run: 1, Repository: "acme/api", At: at("00:00")},
-				contract.AgentRunFinished{Run: 1, Repository: "acme/api", Outcome: contract.OutcomeFailed, At: at("00:00")},
+				contract.AgentRunFinished{Run: 1, Repository: "acme/api", Outcome: contract.OutcomeFailed, Reason: "the agent failed", At: at("00:00")},
 			).
 			Expect(s.GitHubNotAsked())
 	})
 
 	f.Run("no PR when GitHub refuses to create it", func(s *extensions.Scenario) {
-		s.Covers("OPEN-2.4.2").
+		s.Covers("OPEN-2.4.2", "OPEN-2.4.5").
 			Given(contract.RepositoryConnected{FullName: "acme/api"}).
 			GivenAgentChanges("gc/run-1", "Remove dead code", "The helper has no callers.").
 			GivenGitHubAnswers(http.StatusUnprocessableEntity).
@@ -605,7 +644,7 @@ func TestOpenPullRequests(t *testing.T) {
 			ExpectFacts(
 				contract.AdmissionApproved{Repository: "acme/api"},
 				contract.AgentRunStarted{Run: 1, Repository: "acme/api", At: at("00:00")},
-				contract.AgentRunFinished{Run: 1, Repository: "acme/api", Outcome: contract.OutcomeFailed, At: at("00:00")},
+				contract.AgentRunFinished{Run: 1, Repository: "acme/api", Outcome: contract.OutcomeFailed, Reason: "GitHub failed: answered 422", At: at("00:00")},
 			)
 	})
 
@@ -618,7 +657,7 @@ func TestOpenPullRequests(t *testing.T) {
 			ExpectFacts(
 				contract.AdmissionApproved{Repository: "acme/api"},
 				contract.AgentRunStarted{Run: 1, Repository: "acme/api", At: at("00:00")},
-				contract.AgentRunFinished{Run: 1, Repository: "acme/api", Outcome: contract.OutcomeTimedOut, At: at("02:00")},
+				contract.AgentRunFinished{Run: 1, Repository: "acme/api", Outcome: contract.OutcomeTimedOut, Reason: extensions.StoppedAgentReason, At: at("02:00")},
 			).
 			Expect(s.GitHubNotAsked())
 	})
@@ -664,7 +703,7 @@ func TestOpenPullRequests(t *testing.T) {
 			ExpectFacts(
 				contract.AdmissionApproved{Repository: "acme/api"},
 				contract.AgentRunStarted{Run: 1, Repository: "acme/api", At: at("00:00")},
-				contract.AgentRunFinished{Run: 1, Repository: "acme/api", Outcome: contract.OutcomeFailed, At: at("00:01")},
+				contract.AgentRunFinished{Run: 1, Repository: "acme/api", Outcome: contract.OutcomeFailed, Reason: "GitHub did not answer in time", At: at("00:01")},
 			).
 			Expect(s.GitHubWaited(time.Minute))
 	})
@@ -699,9 +738,10 @@ func TestOpenPullRequests(t *testing.T) {
 				GivenAgentChanged().
 				GivenGitHubQuotesToken(tt.form).
 				WhenWokenUp().
-				Then("the run fails and the log has no token").
+				Then("the run fails, and neither the log nor the reason has the token").
 				ExpectOutcome(contract.OutcomeFailed).
-				ExpectLogWithout(s.GitHubToken())
+				ExpectLogWithout(s.GitHubToken()).
+				ExpectReasonWithout(s.GitHubToken())
 		})
 
 		f.RunWakeUp("the token stays out of the log when asking for the clone URL: "+tt.name, func(s *extensions.WakeUpRun) {
@@ -709,9 +749,10 @@ func TestOpenPullRequests(t *testing.T) {
 				GivenTheRealAgentAsksForTheCloneURL().
 				GivenGitHubQuotesToken(tt.form).
 				WhenWokenUp().
-				Then("the run fails and the log has no token").
+				Then("the run fails, and neither the log nor the reason has the token").
 				ExpectOutcome(contract.OutcomeFailed).
-				ExpectLogWithout(s.GitHubToken())
+				ExpectLogWithout(s.GitHubToken()).
+				ExpectReasonWithout(s.GitHubToken())
 		})
 	}
 

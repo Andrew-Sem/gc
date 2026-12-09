@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -247,6 +248,60 @@ type custom struct {
 
 func (c custom) Covered() []string { return c.covers }
 func (c custom) Run() []Problem    { return c.problems }
+
+type rendezvous struct {
+	arrived *sync.WaitGroup
+	all     chan struct{}
+}
+
+func (r rendezvous) Covered() []string { return []string{"DEMO-1.1.1"} }
+
+func (r rendezvous) Run() []Problem {
+	r.arrived.Done()
+	select {
+	case <-r.all:
+		return nil
+	case <-time.After(5 * time.Second):
+		return []Problem{customProblem("the other parallel custom scenarios did not start alongside")}
+	}
+}
+
+func TestRunCustomParallelRunsScenariosTogether(t *testing.T) {
+	const scenarios = 4
+	arrived := &sync.WaitGroup{}
+	arrived.Add(scenarios)
+	all := make(chan struct{})
+	go func() {
+		arrived.Wait()
+		close(all)
+	}()
+	t.Run("feature", func(t *testing.T) {
+		f := NewFeature[string](t, "testdata/contract.md")
+		for i := range scenarios {
+			f.RunCustomParallel(fmt.Sprint(i), func() Custom { return rendezvous{arrived: arrived, all: all} })
+		}
+	})
+}
+
+type sleepsAMinute struct{}
+
+func (sleepsAMinute) Covered() []string { return []string{"DEMO-1.1.1"} }
+
+func (sleepsAMinute) Run() []Problem {
+	time.Sleep(time.Minute)
+	return nil
+}
+
+func TestRunCustomVirtualUsesVirtualTime(t *testing.T) {
+	start := time.Now()
+	t.Run("feature", func(t *testing.T) {
+		f := NewFeature[string](t, "testdata/contract.md")
+		f.RunCustomVirtual("slow custom", func() Custom { return sleepsAMinute{} })
+	})
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("custom scenario took %s of real time, want virtual time", elapsed)
+	}
+}
 
 func TestRunUsesVirtualTime(t *testing.T) {
 	sleepsAMinute := func(*journal.Journal[string]) http.Handler {

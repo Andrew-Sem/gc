@@ -11,6 +11,7 @@ import (
 )
 
 func TestMergePullRequests(t *testing.T) {
+	t.Parallel()
 	at := func(clock string) time.Time { return extensions.At("2000-01-01 " + clock) }
 	f := extensions.NewFeature(t, "merge-pull-requests.md")
 	connected := contract.RepositoryConnected{FullName: "acme/api"}
@@ -32,7 +33,8 @@ func TestMergePullRequests(t *testing.T) {
 			Then("the checkbox is there and not checked").
 			ExpectStatus(http.StatusOK).
 			ExpectFacts().
-			ExpectText(`#settings-panel label:has(input[type="checkbox"][name="merge"])`, "Merge green PRs").
+			ExpectElement(`#settings-panel input[type="checkbox"][name="merge"]#setting-merge`).
+			ExpectText(`#settings-panel label[for="setting-merge"]`, "Merge green PRs").
 			ExpectNoElement(`#settings-panel input[name="merge"][checked]`)
 	})
 

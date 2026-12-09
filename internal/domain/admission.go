@@ -6,9 +6,9 @@ import (
 	"github.com/Andrew-Sem/gc/specs/contract"
 )
 
-func WakeUp(journal contract.Journal, now time.Time, defaultBaseURL string) []contract.AdmissionApproved {
+func WakeUp(journal contract.Journal, now time.Time) []contract.AdmissionApproved {
 	return WakeUpWith(journal, now, func(repository string) (contract.AdmissionApproved, bool) {
-		return Admit(journal, repository, defaultBaseURL)
+		return Admit(journal, repository)
 	})
 }
 
@@ -30,7 +30,7 @@ func HasRoom(facts []contract.Fact, repository string) (open, limit int, room bo
 	return open, limit, open < limit
 }
 
-func Admit(journal contract.Journal, repository, defaultBaseURL string) (contract.AdmissionApproved, bool) {
+func Admit(journal contract.Journal, repository string) (contract.AdmissionApproved, bool) {
 	facts := journal.Facts()
 	if open, limit, room := HasRoom(facts, repository); !room {
 		journal.Append(contract.AdmissionDeclined{Repository: repository, Open: open, Limit: limit})
@@ -38,7 +38,7 @@ func Admit(journal contract.Journal, repository, defaultBaseURL string) (contrac
 	}
 	approval := contract.AdmissionApproved{
 		Repository:          repository,
-		OpenAIBaseURL:       OpenAIBaseURL(facts, defaultBaseURL),
+		OpenAIBaseURL:       OpenAIBaseURL(facts),
 		ReportInDescription: RepositorySettings(facts, repository).ReportInDescription,
 	}
 	journal.Append(approval)

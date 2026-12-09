@@ -15,6 +15,7 @@ func pullCell(pull, name string) string {
 }
 
 func TestPullRequestsPage(t *testing.T) {
+	t.Parallel()
 	f := extensions.NewFeature(t, "pull-requests-page.md")
 	connected := contract.RepositoryConnected{FullName: "acme/api"}
 	created := contract.PrCreated{Repository: "acme/api", Number: 7}
@@ -265,6 +266,7 @@ func TestPullRequestsPage(t *testing.T) {
 }
 
 func TestMergeRate(t *testing.T) {
+	t.Parallel()
 	f := extensions.NewFeature(t, "pull-requests-page.md")
 	state := func(repository string, number int, open bool, merged contract.Merged) contract.PrStateChanged {
 		return contract.PrStateChanged{Repository: repository, Number: number, Open: open, Merged: merged}

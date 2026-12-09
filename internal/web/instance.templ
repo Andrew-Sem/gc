@@ -2,26 +2,71 @@ package web
 
 import "github.com/Andrew-Sem/gc/ui"
 
-templ instanceView(form instanceForm) {
-	<!DOCTYPE html>
-	@ui.Head()
-	<title>Settings</title>
-	<h1>Settings</h1>
-	<a href="/repositories">Repositories</a>
-	@instancePanel(form)
-}
-
 templ instancePanel(form instanceForm) {
-	<section id="instance-settings-panel" hx-target="#instance-settings-panel" hx-swap="outerHTML">
-		<form hx-post="/settings">
-			<label>OpenAI Base URL <input name="openai_base_url" value={ form.BaseURL } placeholder="empty for OpenAI's own endpoint"/></label>
-			<button>Save</button>
+	<section id="settings-panel" hx-target="#settings-panel" hx-swap="outerHTML" class="flex flex-col gap-10">
+		<div id="settings-login" class="flex items-center gap-4">
+			@ui.Avatar(form.setup.status.user, "size-12 text-lg")
+			<div class="flex min-w-0 flex-col gap-0.5">
+				<span class="text-sm text-muted-foreground">Login</span>
+				<span class="truncate font-medium">{ form.setup.status.user }</span>
+			</div>
+		</div>
+		@ui.SettingSection("GitHub App") {
+			<div id="app-installed" class={ instanceRowClass }>
+				<span class="text-sm">App</span>
+				<span class="flex min-w-0 items-center gap-3">
+					<span class="flex min-w-0 items-center gap-2 text-sm">
+						@ui.Icon(ui.IconCircleCheck, "size-4 shrink-0 text-success")
+						<span class="truncate font-mono">{ form.setup.status.slug }</span>
+					</span>
+					<a href={ templ.SafeURL(form.setup.installURL()) } class={ ui.Button(ui.Outline, ui.Small) + " shrink-0" }>
+						Repositories
+						@ui.Icon(ui.IconExternal, "")
+					</a>
+				</span>
+			</div>
+			<details class="group">
+				<summary class={ instanceRowClass + " cursor-pointer list-none [&::-webkit-details-marker]:hidden" }>
+					<span class="text-sm">Replace the app</span>
+					@ui.Icon(ui.IconChevronDown, "size-4 text-muted-foreground transition-transform group-open:rotate-180")
+				</summary>
+				<div class="pb-4">
+					@gitHubForm(form.setup)
+				</div>
+			</details>
+		}
+		@ui.SettingSection("OpenAI") {
+			<form id="openai-settings" hx-post="/settings" class="flex flex-col">
+				<div class="flex flex-col divide-y">
+					@ui.SettingRow("Key", "", "settings-openai-key") {
+						<input id="settings-openai-key" name="openai_api_key" type="password" autocomplete="off" placeholder="Saved. Enter a new key to replace it." class={ ui.Input + " sm:w-72" }/>
+					}
+					@ui.SettingRow("Base URL", "For an OpenAI-compatible proxy", "settings-openai-base-url") {
+						<input id="settings-openai-base-url" name="openai_base_url" value={ form.baseURL } placeholder="https://api.openai.com/v1" autocomplete="off" aria-describedby="settings-openai-base-url-hint" class={ ui.Input + " sm:w-72" }/>
+					}
+				</div>
+				<div class="flex flex-col gap-3 pt-2">
+					if form.problem != "" {
+						@ui.Alert() {
+							{ form.problem }
+						}
+					}
+					<div class="flex items-center justify-end gap-3">
+						if form.saved {
+							@ui.Saved()
+						}
+						<button class={ ui.Button(ui.Primary, ui.Regular) }>Save</button>
+					</div>
+				</div>
+			</form>
+		}
+		<form method="post" action="/logout">
+			<button id="sign-out" class={ ui.Button(ui.Secondary, ui.Regular) }>
+				@ui.Icon(ui.IconSignOut, "")
+				Sign out
+			</button>
 		</form>
-		if form.Problem != "" {
-			<p role="alert">{ form.Problem }</p>
-		}
-		if form.Saved {
-			<p role="status">Saved</p>
-		}
 	</section>
 }
+
+const instanceRowClass = "flex min-h-16 items-center justify-between gap-6 py-3"

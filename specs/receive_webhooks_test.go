@@ -80,6 +80,7 @@ func checkRunState(number int, event extensions.CheckRunEvent) contract.CheckRun
 }
 
 func TestReceiveWebhooks(t *testing.T) {
+	t.Parallel()
 	f := extensions.NewFeature(t, "receive-webhooks.md")
 	later := extensions.At("1999-12-31 11:00")
 	earlier := extensions.At("1999-12-31 09:00")
@@ -141,6 +142,27 @@ func TestReceiveWebhooks(t *testing.T) {
 			ExpectFacts().
 			ExpectBodyContaining("Invalid signature").
 			ExpectBodyWithout(s.WebhookSecret())
+	})
+
+	f.Run("reject a signed delivery before the GitHub App is created", func(s *extensions.Scenario) {
+		s.GivenNoGitHubApp().
+			Covers("HOOK-1.2.3").
+			Given(ourPR...).
+			When(delivery(nil)).
+			Then("without a secret nothing counts as signed").
+			ExpectStatus(http.StatusUnauthorized).
+			ExpectFacts().
+			ExpectBodyContaining("Invalid signature")
+	})
+
+	f.Run("reject a delivery signed with an empty key before the GitHub App is created", func(s *extensions.Scenario) {
+		s.GivenNoGitHubApp().
+			Covers("HOOK-1.2.3").
+			Given(ourPR...).
+			When(extensions.PullRequestDeliverySignedWithEmptyKey(extensions.PullRequest{Action: "synchronize", Repository: "acme/api", Number: 7})).
+			Then("an empty secret signs nothing").
+			ExpectStatus(http.StatusUnauthorized).
+			ExpectFacts()
 	})
 
 	f.Run("a wrong signature comes before a malformed body", func(s *extensions.Scenario) {

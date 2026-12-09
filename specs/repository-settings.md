@@ -121,10 +121,10 @@ SET-2.3.3. With a pace of 0, the list shows "only on Run now, at most <maximum> 
 
 #### SET-2.4. Where the report goes
 
-SET-2.4.1. The settings form has a checkbox `report_in_description` labelled "Put the report in
-the PR description, not in a file", checked when that is on. It is not checked for a repository
-whose settings were never saved, so by default the report is a file (AGENT-3.5 of the
-[agent contract](run-agent.md)).
+SET-2.4.1. The settings form has a checkbox `report_in_description` labelled "Report in the PR
+description", with the hint "Instead of a report file in the PR.", checked when that is on. It is
+not checked for a repository whose settings were never saved, so by default the report is a file
+(AGENT-3.5 of the [agent contract](run-agent.md)).
 
 SET-2.4.2. Saving the form writes `RepositorySettingsChanged` with `ReportInDescription` true when
 the checkbox is checked and false when it is not. Saving what the repository already has writes

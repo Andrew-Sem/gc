@@ -12,6 +12,7 @@ import (
 )
 
 func TestJournalStorage(t *testing.T) {
+	t.Parallel()
 	f := extensions.NewFeature(t, "journal-storage.md")
 	connect := func(repo string) spec.Request { return spec.Post("/repositories").WithForm("repo", repo) }
 	repository := func(repo string) string { return `#repositories-panel li[data-repository="` + repo + `"]` }
@@ -186,7 +187,8 @@ func TestJournalStorage(t *testing.T) {
 	}
 
 	f.RunLaunch("a missing journal file is created", func(s *extensions.Launch) {
-		s.Covers("STORE-3.1.1").
+		s.GivenFirstStart().
+			Covers("STORE-3.1.1").
 			WhenStarted().
 			Then("the journal is empty and the file is private to its owner").
 			ExpectServing().
@@ -258,5 +260,65 @@ func TestJournalStorage(t *testing.T) {
 			ExpectServing().
 			ExpectJournal().
 			ExpectJournalFileWithout(s.GitHubToken())
+	})
+
+	f.RunLaunch("a saved key goes to the secret store, not the facts", func(s *extensions.Launch) {
+		s.GivenNoOpenAIKey().
+			Covers("STORE-4.2.1").
+			When(spec.Post("/setup/openai").WithForm("openai_api_key", "spec-new-openai-key")).
+			Then("the journal has only the fact that it was saved, and the file has no key in plain text").
+			ExpectStatus(http.StatusOK).
+			ExpectJournalKinds("OpenAIKeySaved").
+			ExpectJournalFileWithout("spec-new-openai-key")
+	})
+
+	f.RunLaunch("without GC_MASTER_KEY the master key goes to a key file", func(s *extensions.Launch) {
+		s.GivenFirstStart().
+			GivenUnset("GC_MASTER_KEY").
+			Covers("STORE-4.2.2").
+			WhenStarted().
+			Then("gc makes a key file next to the journal, private to its owner").
+			ExpectServing().
+			ExpectKeyFile(0o600)
+	})
+
+	f.RunLaunch("with GC_MASTER_KEY there is no key file", func(s *extensions.Launch) {
+		s.GivenFirstStart().
+			Covers("STORE-4.2.2").
+			WhenStarted().
+			Then("the master key lives only in the environment").
+			ExpectServing().
+			ExpectNoKeyFile()
+	})
+
+	f.RunLaunch("secrets saved before a start are read with the same master key", func(s *extensions.Launch) {
+		s.Covers("STORE-4.2.3").
+			When(extensions.PullRequestDelivery(extensions.PullRequest{
+				Action:     "opened",
+				Repository: "acme/api",
+				Number:     7,
+			})).
+			Then("a webhook signed with the saved secret is accepted").
+			ExpectStatus(http.StatusNoContent)
+	})
+
+	f.RunLaunch("another master key does not open the secrets", func(s *extensions.Launch) {
+		s.GivenEnv("GC_MASTER_KEY", "another-master-key").
+			Covers("STORE-4.2.4").
+			WhenStarted().
+			Then("gc refuses to start and keeps the secrets").
+			ExpectExit().
+			ExpectOutput("cannot open the secrets in " + s.JournalPath() + " with this master key")
+	})
+
+	f.RunLaunch("a key file that does not hold 32 bytes", func(s *extensions.Launch) {
+		s.GivenFirstStart().
+			GivenUnset("GC_MASTER_KEY").
+			GivenKeyFile("short").
+			Covers("STORE-4.2.5").
+			WhenStarted().
+			Then("gc refuses to start").
+			ExpectExit().
+			ExpectOutput("cannot read the master key at " + s.KeyFilePath())
 	})
 }

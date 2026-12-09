@@ -143,14 +143,14 @@ func admitOneAtATime(deps contract.Dependencies, repository string) (contract.Ad
 		deps.Journal.Append(contract.AdmissionDeclined{Repository: repository, Running: running})
 		return contract.AdmissionApproved{}, false
 	}
-	return domain.Admit(deps.Journal, repository, deps.OpenAIBaseURL)
+	return domain.Admit(deps.Journal, repository)
 }
 
 func sweepNow(ctx context.Context, deps contract.Dependencies, turn turn, repository string) {
 	turn.take()
 	defer turn.give()
 	if domain.IsConnected(deps.Journal.Facts(), repository) {
-		sweepRepository(ctx, deps.Journal, github.New(deps.GitHub), repository)
+		sweepRepository(ctx, deps.Journal, github.New(appGitHub(deps)), repository)
 	}
 }
 
@@ -169,29 +169,55 @@ func run(ctx context.Context, deps contract.Dependencies, number int, task contr
 	finished := contract.AgentRunFinished{Run: number, Repository: repository, Tokens: result.Tokens}
 	switch {
 	case ctx.Err() != nil:
-		return
+		finished.Outcome, finished.Reason = contract.OutcomeInterrupted, reasonOf(err)
 	case errors.Is(limited.Err(), context.DeadlineExceeded):
-		finished.Outcome = contract.OutcomeTimedOut
+		finished.Outcome, finished.Reason = contract.OutcomeTimedOut, reasonOf(err)
 	case err != nil:
 		log.Printf("agent run for %s failed: %v", repository, err)
-		finished.Outcome = contract.OutcomeFailed
+		finished.Outcome, finished.Reason = contract.OutcomeFailed, err.Error()
 	case result.Change == nil:
 		finished.Outcome, finished.Explanation = contract.OutcomeNoPR, result.Explanation
 	default:
-		client := github.New(deps.GitHub)
+		client := github.New(appGitHub(deps))
 		number, err := client.CreatePR(ctx, repository, *result.Change)
-		if ctx.Err() != nil {
-			return
-		}
-		if err != nil {
+		switch {
+		case err != nil && ctx.Err() != nil:
+			finished.Outcome, finished.Reason = contract.OutcomeInterrupted, "gc stopped while GitHub was creating the PR"
+		case err != nil:
 			log.Printf("cannot create a PR for %s: %v", repository, err)
-			finished.Outcome = contract.OutcomeFailed
-			break
+			finished.Outcome, finished.Reason = contract.OutcomeFailed, err.Error()
+		default:
+			finished.Outcome, finished.Number = contract.OutcomePR, number
+			deps.Journal.Append(contract.PrCreated{Repository: repository, Number: number})
+			reconcile(ctx, deps.Journal, client, repository, number)
 		}
-		finished.Outcome, finished.Number = contract.OutcomePR, number
-		deps.Journal.Append(contract.PrCreated{Repository: repository, Number: number})
-		reconcile(ctx, deps.Journal, client, repository, number)
 	}
 	finished.At = time.Now().UTC()
+	if finished.Outcome == contract.OutcomeInterrupted {
+		awaitEarlierRuns(deps.Journal, number)
+	}
 	deps.Journal.Append(finished)
+}
+
+// awaitEarlierRuns lets the runs a stop cuts off together close in the order they started, so the
+// journal reads the same every time. Every earlier run stops too, so the wait is short; a run that
+// does not close in time is closed at the next start.
+func awaitEarlierRuns(journal contract.Journal, number int) {
+	for range 200 {
+		earlier := slices.ContainsFunc(domain.Runs(journal.Facts()), func(r domain.Run) bool {
+			return r.Number < number && r.Running()
+		})
+		if !earlier {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// reasonOf is what a stopped run's agent last said, when it said anything.
+func reasonOf(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }

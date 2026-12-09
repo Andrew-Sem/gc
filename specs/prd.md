@@ -4,6 +4,8 @@ Event-driven control plane over the PR lifecycle: ingesting facts from GitHub, a
 a decision layer, effects.
 
 Six scenarios in two groups. The system runs two on its own; a human runs four in the admin.
+Before any of them, the operator sets `gc` up in the browser: an admin login, a GitHub App that
+`gc` creates on GitHub, and an OpenAI key. Details: the [setup contract](setup.md).
 Human scenarios are carried out through admin pages: a form is submitted over HTTP, and the
 server responds with HTML. Calling internal functions directly does not count as implementing a
 scenario.
@@ -99,9 +101,10 @@ observation. Failure — `MergeFailed`.
 ## 3. Connect a repository
 
 garbage-collector acts on GitHub as a GitHub App, so its PRs and commits come from the app, not
-from a person. The operator registers the app, installs it on the repositories it may work on,
-and gives `gc` the app's ID and private key. The app needs to write contents and pull requests and
-to read metadata; the merge sweep will also need to read checks and branch protection. It is not
+from a person. `gc` creates the app on GitHub from the setup page, with the permissions and events
+it needs, and keeps the app's ID, private key, and webhook secret; the operator installs it on the
+repositories it may work on. The app writes contents and pull requests and reads metadata, checks,
+and branch protection. It is not
 given the workflows permission, so it cannot push workflow files even by mistake.
 
 The operator chooses which of those repositories garbage-collector works with: a form checks that
@@ -117,11 +120,11 @@ merging, since the sweep requests evidence itself. Details: the
 
 ## 4. Configure the model and key
 
-The OpenAI key comes from the environment, like the app's private key: it is not entered or shown in
-the admin. Codex runs as a process with the key in its own environment and its own `CODEX_HOME`.
+The operator enters the OpenAI key on the setup page; it is never shown again. Codex runs as a
+process with the key in its own environment and its own `CODEX_HOME`.
 
-Only the fact that settings changed goes into the journal, never the key or the contents of
-`auth.json` — the journal is forever.
+Only the fact that the key was saved goes into the journal, never the key or the contents of
+`auth.json` — the journal is forever. The key itself lives in the secret store, encrypted.
 
 The OpenAI Base URL is an optional setting. A non-empty value is normalized as an absolute
 HTTP(S) URL without credentials, query, or fragment. An empty value means the official OpenAI
@@ -217,6 +220,9 @@ attempt, not a reference to the mutable current settings.
 | `RepositoryConnected` | The operator added `owner/name` in the admin, and the token access check passed. |
 | `RepositoryDisconnected` | The operator removed a repository. No new ticks run for it; past facts remain. |
 | `SettingsChanged` | Model, reasoning, prompt, and optional OpenAI Base URL were saved. |
+| `LoginSaved` | The operator saved the admin login during setup. Carries nothing of the login. |
+| `GitHubAppCreated` | `gc` created its GitHub App through the manifest flow. Carries the app's ID and slug, never its key or webhook secret. |
+| `OpenAIKeySaved` | The operator saved the OpenAI key. Carries only the time. |
 | `RepositorySettingsChanged` | Production pace, maximum open, and merging were saved. |
 
 Every report command and its corresponding fact carry a `reportId`. Repeating the same
@@ -227,10 +233,9 @@ again.
 
 <!-- FLAG: "There are no secrets in the journal" is fully covered by the next sentence ("never reach the journal, tasks, the interface, or logs"). Not cut: it may be a deliberate emphasis. -->
 
-There are no secrets in the journal. The app's private key and the tokens made from it, the
-OpenAI key, and the webhook secret come
-from the environment, belong to the operator, and never reach the journal, tasks, the interface,
-or logs. The OpenAI Base URL is not a secret: it goes into the task's immutable snapshot and into
+There are no secrets in the journal's facts. The admin password, the app's private key and the
+tokens made from it, the OpenAI key, and the webhook secret belong to the operator, live only in
+the encrypted secret store, and never reach facts, tasks, the interface, or logs. The OpenAI Base URL is not a secret: it goes into the task's immutable snapshot and into
 `SettingsChanged`.
 
 Connecting an already connected repository and disconnecting one that is not connected create no

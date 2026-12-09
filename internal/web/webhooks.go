@@ -129,7 +129,11 @@ func (s *server) receiveCheckRun(w http.ResponseWriter, id string, body []byte) 
 }
 
 func (s *server) validSignature(signature string, body []byte) bool {
-	mac := hmac.New(sha256.New, []byte(s.webhookSecret))
+	secret := s.deps.Vault.Secret(contract.SecretWebhook)
+	if secret == "" {
+		return false
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write(body)
 	want := "sha256=" + hex.EncodeToString(mac.Sum(nil))
 	return hmac.Equal([]byte(signature), []byte(want))

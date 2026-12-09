@@ -16,6 +16,7 @@ func runCell(run int, name string) string {
 }
 
 func TestRunHistory(t *testing.T) {
+	t.Parallel()
 	f := extensions.NewFeature(t, "run-history.md")
 	started := extensions.At("1999-12-31 22:00")
 	startedFact := contract.AgentRunStarted{Run: 1, Repository: "acme/api", At: started}
@@ -248,14 +249,15 @@ func TestRunHistory(t *testing.T) {
 		s.Covers("HISTORY-1.3.6").
 			Given(
 				startedFact,
-				contract.AgentRunFinished{Run: 1, Repository: "acme/api", Outcome: contract.OutcomeFailed, At: started},
+				contract.AgentRunFinished{Run: 1, Repository: "acme/api", Outcome: contract.OutcomeFailed, Reason: "the compiler is missing", At: started},
 			).
 			When(spec.Get("/runs")).
 			Then("the row has only its five cells, and the status only the word").
 			ExpectStatus(http.StatusOK).
 			ExpectFacts().
 			ExpectElementCount(`#runs tr[data-run="1"] td`, 5).
-			ExpectText(runCell(1, "status"), "failed")
+			ExpectText(runCell(1, "status"), "failed").
+			ExpectBodyWithout("the compiler is missing")
 	})
 
 	for _, tt := range []struct {
@@ -420,5 +422,172 @@ func TestRunHistory(t *testing.T) {
 			WhenEventStreamOpen().
 			Then("gc stops with the client still connected").
 			ExpectServing()
+	})
+
+	// HISTORY-4. The run page
+
+	ended := extensions.At("1999-12-31 22:41")
+	finished := func(f contract.AgentRunFinished) contract.AgentRunFinished {
+		f.Run, f.Repository, f.At = 1, "acme/api", ended
+		return f
+	}
+	detail := func(name string) string { return `#run-panel #run-details [data-detail="` + name + `"] dd` }
+
+	f.Run("the row links to its run page", func(s *extensions.Scenario) {
+		s.Covers("HISTORY-1.2.5").
+			Given(startedFact).
+			When(spec.Get("/runs")).
+			Then("the repository opens the run").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts().
+			ExpectText(runCell(1, "repository")+` a[href="/runs/1"]`, "acme/api")
+	})
+
+	f.Run("the page of a run with a PR", func(s *extensions.Scenario) {
+		s.Covers("HISTORY-4.1.1", "HISTORY-4.1.3", "HISTORY-4.1.4", "HISTORY-4.2.1", "HISTORY-4.2.5").
+			Given(startedFact, finished(contract.AgentRunFinished{Outcome: contract.OutcomePR, Number: 42, Tokens: contract.TokenUsage{Input: 1214346, Cached: 9012, Output: 999}})).
+			When(spec.Get("/runs/1")).
+			Then("it shows how the run went, its tokens in full, and its PR").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts().
+			ExpectElement(`script[src="`+ui.HTMXPath+`"]`).
+			ExpectText(`h1`, "Run #1").
+			ExpectText(`main a[href="/runs"]`, "Runs").
+			ExpectText(detail("status"), "PR #42").
+			ExpectText(detail("repository"), "acme/api").
+			ExpectText(detail("started"), "1999-12-31 22:00 UTC").
+			ExpectText(detail("finished"), "1999-12-31 22:41 UTC").
+			ExpectText(detail("duration"), "41 min").
+			ExpectText(detail("input"), "1,214,346").
+			ExpectText(detail("cached"), "9,012").
+			ExpectText(detail("output"), "999").
+			ExpectText(detail("pr")+` a[href="https://github.com/acme/api/pull/42"]`, "PR #42").
+			ExpectNoElement(`[data-reason]`)
+	})
+
+	f.Run("the page of a running run", func(s *extensions.Scenario) {
+		s.Covers("HISTORY-4.1.3", "HISTORY-4.1.4", "HISTORY-4.2.5").
+			Given(startedFact).
+			When(spec.Get("/runs/1")).
+			Then("it says running, with no end, tokens, or reason yet").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts().
+			ExpectText(detail("status"), "running").
+			ExpectNoElement(`[data-detail="finished"]`).
+			ExpectNoElement(`[data-detail="input"]`).
+			ExpectNoElement(`[data-detail="pr"]`).
+			ExpectNoElement(`[data-reason]`)
+	})
+
+	f.Run("the page of a failed run", func(s *extensions.Scenario) {
+		s.Covers("HISTORY-4.2.2", "HISTORY-4.2.5").
+			Given(startedFact, finished(contract.AgentRunFinished{Outcome: contract.OutcomeFailed, Reason: "the agent failed: exit status 1: <b>429</b> Too Many Requests"})).
+			When(spec.Get("/runs/1")).
+			Then("the reason is there as text").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts().
+			ExpectText(detail("status"), "failed").
+			ExpectText(`pre[data-reason]`, "the agent failed: exit status 1: <b>429</b> Too Many Requests").
+			ExpectNoElement(`pre[data-reason] b`)
+	})
+
+	f.Run("the page of a failed run from before reasons were kept", func(s *extensions.Scenario) {
+		s.Covers("HISTORY-4.2.2").
+			Given(startedFact, finished(contract.AgentRunFinished{Outcome: contract.OutcomeFailed})).
+			When(spec.Get("/runs/1")).
+			Then("it says no reason was kept").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts().
+			ExpectText(`[data-reason]`, "No reason was kept for this run.")
+	})
+
+	f.Run("the page of a run without a PR", func(s *extensions.Scenario) {
+		s.Covers("HISTORY-4.2.3").
+			Given(startedFact, finished(contract.AgentRunFinished{Outcome: contract.OutcomeNoPR, Explanation: "Nothing to clean."})).
+			When(spec.Get("/runs/1")).
+			Then("the explanation is there").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts().
+			ExpectText(`pre[data-reason]`, "Nothing to clean.")
+	})
+
+	for _, tt := range []struct {
+		outcome contract.Outcome
+		reason  string
+	}{
+		{contract.OutcomeTimedOut, "The run reached the run limit and was stopped."},
+		{contract.OutcomeInterrupted, "gc stopped while the run was working."},
+	} {
+		f.Run("the page of a run that "+string(tt.outcome), func(s *extensions.Scenario) {
+			s.Covers("HISTORY-4.1.3", "HISTORY-4.2.4").
+				Given(startedFact, finished(contract.AgentRunFinished{Outcome: tt.outcome})).
+				When(spec.Get("/runs/1")).
+				Then("it says why the run stopped").
+				ExpectStatus(http.StatusOK).
+				ExpectFacts().
+				ExpectText(detail("status"), string(tt.outcome)).
+				ExpectText(`p[data-reason]`, tt.reason).
+				ExpectNoElement(`pre[data-reason]`)
+		})
+
+		f.Run("the page of a run that "+string(tt.outcome)+" with the agent's last words", func(s *extensions.Scenario) {
+			s.Covers("HISTORY-4.2.4").
+				Given(startedFact, finished(contract.AgentRunFinished{Outcome: tt.outcome, Reason: "the agent was stopped: Reconnecting... 2/5 (429 Too Many Requests)"})).
+				When(spec.Get("/runs/1")).
+				Then("what the agent said last is under the sentence").
+				ExpectStatus(http.StatusOK).
+				ExpectFacts().
+				ExpectText(`p[data-reason]`, tt.reason).
+				ExpectText(`pre[data-reason]`, "the agent was stopped: Reconnecting... 2/5 (429 Too Many Requests)")
+		})
+	}
+
+	f.Run("the interrupted run has no end", func(s *extensions.Scenario) {
+		s.Covers("HISTORY-4.1.3").
+			Given(startedFact, finished(contract.AgentRunFinished{Outcome: contract.OutcomeInterrupted})).
+			When(spec.Get("/runs/1")).
+			Then("its end and duration are unknown").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts().
+			ExpectNoElement(`[data-detail="finished"]`).
+			ExpectText(detail("duration"), "unknown")
+	})
+
+	for _, path := range []string{"/runs/2", "/runs/01", "/runs/x", "/runs/2/panel"} {
+		f.Run("no run at "+path, func(s *extensions.Scenario) {
+			s.Covers("HISTORY-4.1.2").
+				Given(startedFact).
+				When(spec.Get(path)).
+				Then("there is no such run").
+				ExpectStatus(http.StatusNotFound).
+				ExpectFacts().
+				ExpectBodyContaining("No such run")
+		})
+	}
+
+	const runPanel = `#run-panel[hx-get="/runs/1/panel"][hx-trigger="runs-changed from:body, every 60s"][hx-swap="outerHTML"]`
+
+	f.Run("the run page listens for changes", func(s *extensions.Scenario) {
+		s.Covers("HISTORY-4.3.1", "HISTORY-4.3.2", "HISTORY-3.3.4").
+			Given(startedFact).
+			When(spec.Get("/runs/1")).
+			Then("its panel reloads on a signal and each minute").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts().
+			ExpectElement(runPanel).
+			ExpectBodyContaining(`new EventSource("/runs/events")`).
+			ExpectBodyContaining(`document.body.dispatchEvent(new Event("runs-changed"))`)
+	})
+
+	f.Run("the run panel alone", func(s *extensions.Scenario) {
+		s.Covers("HISTORY-4.3.1").
+			Given(startedFact).
+			When(spec.Get("/runs/1/panel")).
+			Then("only the panel comes back").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts().
+			ExpectNoElement(extensions.WholePage).
+			ExpectElement(runPanel).
+			ExpectText(detail("status"), "running")
 	})
 }

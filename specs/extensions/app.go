@@ -16,9 +16,8 @@ import (
 )
 
 type Feature struct {
-	t      *testing.T
-	core   *spec.Feature[contract.Fact]
-	binary string
+	t    *testing.T
+	core *spec.Feature[contract.Fact]
 }
 
 func NewFeature(t *testing.T, path string) *Feature {
@@ -37,7 +36,7 @@ func (f *Feature) Run(name string, describe func(*Scenario)) {
 }
 
 func (s *Scenario) WhenWokenUp() *Scenario {
-	s.WhenAction(func(j *journal.Journal[contract.Fact]) { domain.WakeUp(j, time.Now(), s.baseURL) })
+	s.WhenAction(func(j *journal.Journal[contract.Fact]) { domain.WakeUp(j, time.Now()) })
 	return s
 }
 
@@ -122,18 +121,25 @@ func (s *Scenario) app(newApp func(contract.Dependencies) http.Handler) func(*jo
 		app := newApp(s.dependencies(j))
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			asOperator(r)
+			s.browser.send(r)
 			app.ServeHTTP(w, r)
+			s.browser.keep(w.Header())
 		})
 	}
 }
 
 func (s *Scenario) dependencies(j *journal.Journal[contract.Fact]) contract.Dependencies {
-	return contract.Dependencies{
-		Journal:       j,
-		GitHub:        contract.GitHub{APIURL: fakeGitHubURL, AppID: fakeAppID, PrivateKey: fakeAppKey(), Transport: s.github.transport()},
-		Agent:         s.agent,
-		WebhookSecret: fakeWebhookSecret,
-		Admin:         s.admin,
-		OpenAIBaseURL: s.baseURL,
+	deps := contract.Dependencies{
+		Journal:   j,
+		Vault:     s.vault,
+		GitHub:    contract.GitHub{APIURL: fakeGitHubURL, Transport: s.github.transport()},
+		GitHubURL: FakeGitHubSite,
+		Agent:     s.agent,
+		OpenAI:    contract.OpenAI{APIURL: FakeOpenAIURL, Transport: s.openAI},
+		NewToken:  func() string { return fakeState },
 	}
+	if s.vault.Secret(contract.SecretAdminUser) == "" {
+		deps.SetupCode = fakeSetupCode
+	}
+	return deps
 }

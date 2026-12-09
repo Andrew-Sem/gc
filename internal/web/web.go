@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -36,20 +38,22 @@ const (
 )
 
 type server struct {
-	journal        contract.Journal
-	github         *github.Client
-	webhookSecret  string
-	defaultBaseURL string
-	webhooks       sync.Mutex
-	deliveries     map[string]bool
+	deps          contract.Dependencies
+	journal       contract.Journal
+	webhooks      sync.Mutex
+	deliveries    map[string]bool
+	logins        logins
+	manifestMu    sync.Mutex
+	manifestState string
 }
 
 func New(deps contract.Dependencies) http.Handler {
-	s := &server{journal: deps.Journal, github: github.New(deps.GitHub), webhookSecret: deps.WebhookSecret, defaultBaseURL: deps.OpenAIBaseURL, deliveries: map[string]bool{}}
+	s := &server{deps: deps, journal: deps.Journal, deliveries: map[string]bool{}}
 	mux := http.NewServeMux()
 	mux.Handle("GET /static/", ui.Static())
 	mux.Handle("GET /{$}", http.RedirectHandler("/repositories", http.StatusFound))
 	mux.HandleFunc("GET /repositories", s.repositoriesPage)
+	mux.HandleFunc("GET /repositories/options", s.repositoryOptions)
 	sameSite := http.NewCrossOriginProtection()
 	mux.Handle("POST /repositories", sameSite.Handler(http.HandlerFunc(s.connectRepository)))
 	mux.Handle("POST /repositories/{owner}/{name}/disconnect", sameSite.Handler(http.HandlerFunc(s.disconnectRepository)))
@@ -64,12 +68,23 @@ func New(deps contract.Dependencies) http.Handler {
 	mux.HandleFunc("GET /pulls/panel", s.pullsPanel)
 	mux.HandleFunc("GET /runs/panel", s.runsPanel)
 	mux.HandleFunc("GET /runs/events", s.runsEvents)
-	return operatorOnly(deps.Admin, http.HandlerFunc(s.receiveWebhook), mux)
+	mux.HandleFunc("GET /runs/{number}", s.runPage)
+	mux.HandleFunc("GET /runs/{number}/panel", s.runPanel)
+	mux.HandleFunc("GET /login", s.signInPage)
+	mux.Handle("POST /login", sameSite.Handler(http.HandlerFunc(s.signIn)))
+	mux.Handle("POST /logout", sameSite.Handler(http.HandlerFunc(s.signOut)))
+	mux.HandleFunc("GET /setup", s.setupPage)
+	mux.Handle("POST /setup/code", sameSite.Handler(http.HandlerFunc(s.checkCode)))
+	mux.Handle("POST /setup/login", sameSite.Handler(http.HandlerFunc(s.saveLogin)))
+	mux.Handle("POST /setup/github", sameSite.Handler(http.HandlerFunc(s.startGitHubApp)))
+	mux.HandleFunc("GET /setup/github/callback", s.finishGitHubApp)
+	mux.Handle("POST /setup/openai", sameSite.Handler(http.HandlerFunc(s.saveOpenAIKey)))
+	return s.guard(http.HandlerFunc(s.receiveWebhook), mux)
 }
 
 func (s *server) repositoriesPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := repositoriesView(s.repositoryRows()).Render(r.Context(), w); err != nil {
+	if err := repositoriesView(s.repositoryRows(), r.URL.Query().Get("setup") == "done").Render(r.Context(), w); err != nil {
 		http.Error(w, "cannot render the page", http.StatusInternalServerError)
 	}
 }
@@ -136,7 +151,7 @@ func (s *server) connectRepository(w http.ResponseWriter, r *http.Request) {
 		s.renderPanel(w, r, http.StatusOK, noProblem)
 		return
 	}
-	ok, err := s.github.CanAccess(r.Context(), fullName)
+	ok, err := s.client().CanAccess(r.Context(), fullName)
 	switch {
 	case errors.Is(err, github.ErrTokenRejected):
 		s.renderPanel(w, r, http.StatusBadGateway, tokenRejected)
@@ -263,4 +278,18 @@ func runPath(fullName string) string {
 func repositoryPath(fullName string) string {
 	owner, name, _ := strings.Cut(fullName, "/")
 	return "/repositories/" + url.PathEscape(owner) + "/" + url.PathEscape(name)
+}
+
+// repositoryOptions suggests the repositories the app reaches and that are not connected yet.
+func (s *server) repositoryOptions(w http.ResponseWriter, r *http.Request) {
+	names, err := s.client().InstalledRepositories(r.Context())
+	if err != nil {
+		log.Printf("cannot list the repositories of the app: %v", err)
+	}
+	connected := domain.ConnectedRepositories(s.journal.Facts())
+	names = slices.DeleteFunc(names, func(name string) bool {
+		return slices.ContainsFunc(connected, func(c string) bool { return strings.EqualFold(c, name) })
+	})
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_ = repositoryOptions(names).Render(r.Context(), w)
 }

@@ -3,28 +3,51 @@ package web
 import "github.com/Andrew-Sem/gc/ui"
 
 templ settingsView(form settingsForm) {
-	<!DOCTYPE html>
-	@ui.Head()
-	<title>Settings of { form.Repository }</title>
-	<h1>{ form.Repository }</h1>
-	<a href="/repositories">Repositories</a>
-	@settingsPanel(form)
+	@ui.Page("Settings of "+form.Repository, ui.Repositories) {
+		@ui.Narrow() {
+			<div class="flex flex-col gap-2">
+				@ui.BackLink("/repositories", "Repositories")
+				@ui.Heading(form.Repository, "How often Garbage Collector works on this repository and what it does with its PRs.")
+			</div>
+			@settingsPanel(form)
+		}
+	}
 }
 
 templ settingsPanel(form settingsForm) {
 	<section id="settings-panel" hx-target="#settings-panel" hx-swap="outerHTML">
-		<form hx-post={ settingsPath(form.Repository) }>
-			<label>Every <input name="pace" value={ form.Pace } inputmode="numeric" required/> hours (0: only on Run now)</label>
-			<label>At most <input name="limit" value={ form.Limit } inputmode="numeric" required/> open PRs</label>
-			<label><input type="checkbox" name="merge" checked?={ form.Merge }/> Merge green PRs</label>
-			<label><input type="checkbox" name="report_in_description" checked?={ form.InDescription }/> Put the report in the PR description, not in a file</label>
-			<button>Save</button>
+		<form hx-post={ settingsPath(form.Repository) } class="flex flex-col gap-8 rounded-xl border bg-card p-6 text-card-foreground shadow-xs md:p-8">
+			@ui.SettingSection("Schedule") {
+				@ui.SettingRow("Run every", "0 runs it only on Run now.", "setting-pace") {
+					<input id="setting-pace" name="pace" value={ form.Pace } inputmode="numeric" required aria-describedby="setting-pace-hint" class={ ui.NumberInput }/>
+					<span class="w-10 text-sm text-muted-foreground">hours</span>
+				}
+				@ui.SettingRow("Open PRs at most", "No new PR while this many are open.", "setting-limit") {
+					<input id="setting-limit" name="limit" value={ form.Limit } inputmode="numeric" required aria-describedby="setting-limit-hint" class={ ui.NumberInput }/>
+					<span class="w-10 text-sm text-muted-foreground">PRs</span>
+				}
+			}
+			@ui.SettingSection("Pull requests") {
+				@ui.SettingRow("Merge green PRs", "Merge a PR once all its checks pass.", "setting-merge") {
+					<input id="setting-merge" type="checkbox" name="merge" checked?={ form.Merge } aria-describedby="setting-merge-hint" class={ ui.Switch }/>
+				}
+				@ui.SettingRow("Report in the PR description", "Instead of a report file in the PR.", "setting-report") {
+					<input id="setting-report" type="checkbox" name="report_in_description" checked?={ form.InDescription } aria-describedby="setting-report-hint" class={ ui.Switch }/>
+				}
+			}
+			<div class="flex flex-col gap-3">
+				if form.Problem != "" {
+					@ui.Alert() {
+						{ form.Problem }
+					}
+				}
+				<div class="flex items-center justify-end gap-3">
+					if form.Saved {
+						@ui.Saved()
+					}
+					<button class={ ui.Button(ui.Primary, ui.Regular) }>Save</button>
+				</div>
+			</div>
 		</form>
-		if form.Problem != "" {
-			<p role="alert">{ form.Problem }</p>
-		}
-		if form.Saved {
-			<p role="status">Saved</p>
-		}
 	</section>
 }

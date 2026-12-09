@@ -38,6 +38,10 @@ var kinds = map[string]func([]byte) (contract.Fact, error){
 	"MergeFailed":               decode[contract.MergeFailed],
 	"AgentRunStarted":           decode[contract.AgentRunStarted],
 	"AgentRunFinished":          decode[contract.AgentRunFinished],
+	"LoginSaved":                decode[contract.LoginSaved],
+	"GitHubAppCreated":          decode[contract.GitHubAppCreated],
+	"GitHubAppInstalled":        decode[contract.GitHubAppInstalled],
+	"OpenAIKeySaved":            decode[contract.OpenAIKeySaved],
 }
 
 func decode[F contract.Fact](data []byte) (contract.Fact, error) {
@@ -56,6 +60,7 @@ type Journal struct {
 	db             *sql.DB
 	memory         journal.Journal[contract.Fact]
 	onWriteFailure func(error)
+	secrets        *secrets
 }
 
 func Open(path string, onWriteFailure func(error)) (*Journal, error) {
@@ -101,6 +106,7 @@ func (j *Journal) load() error {
 		"PRAGMA locking_mode=EXCLUSIVE",
 		"BEGIN EXCLUSIVE",
 		"CREATE TABLE IF NOT EXISTS facts (seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, data TEXT NOT NULL)",
+		"CREATE TABLE IF NOT EXISTS secrets (name TEXT PRIMARY KEY, value BLOB NOT NULL)",
 		"COMMIT",
 	} {
 		if _, err := j.db.Exec(statement); err != nil {
@@ -144,13 +150,20 @@ func (j *Journal) Append(facts ...contract.Fact) {
 	j.memory.Append(facts...)
 }
 
-func (j *Journal) write(facts []contract.Fact) error {
+func (j *Journal) sameFile() error {
 	current, err := os.Stat(j.path)
 	if err != nil {
 		return err
 	}
 	if !os.SameFile(current, j.file) {
 		return errors.New("the journal file was replaced")
+	}
+	return nil
+}
+
+func (j *Journal) write(facts []contract.Fact) error {
+	if err := j.sameFile(); err != nil {
+		return err
 	}
 	tx, err := j.db.Begin()
 	if err != nil {
