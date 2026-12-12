@@ -4,8 +4,10 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"mime"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -70,11 +72,28 @@ func (s *server) signedIn(r *http.Request, status setupStatus) bool {
 // afterSignIn is where a sign-in leads: back to the page that asked for it, when that is a page
 // of gc.
 func afterSignIn(next string) string {
-	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.HasPrefix(next, `/\`) ||
-		next == "/login" || strings.HasPrefix(next, "/login?") {
+	destination, err := url.Parse(next)
+	if err != nil || !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") ||
+		strings.HasPrefix(next, `/\`) || path.Clean(destination.Path) == "/login" {
 		return "/repositories"
 	}
 	return next
+}
+
+func acceptsEventStream(r *http.Request) bool {
+	for _, header := range r.Header.Values("Accept") {
+		for item := range strings.SplitSeq(header, ",") {
+			mediaType, params, err := mime.ParseMediaType(item)
+			if err != nil || mediaType != "text/event-stream" {
+				continue
+			}
+			quality, err := strconv.ParseFloat(params["q"], 64)
+			if params["q"] == "" || err == nil && quality > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // refuse answers a request without a session. A page goes to the sign-in page and comes back
@@ -82,8 +101,7 @@ func afterSignIn(next string) string {
 // htmx is told to open the sign-in page.
 func refuse(w http.ResponseWriter, r *http.Request) {
 	signIn := "/login?next=" + url.QueryEscape(r.URL.RequestURI())
-	page := r.Method == http.MethodGet && r.Header.Get("HX-Request") == "" &&
-		!strings.Contains(r.Header.Get("Accept"), "text/event-stream")
+	page := r.Method == http.MethodGet && r.Header.Get("HX-Request") == "" && !acceptsEventStream(r)
 	if page {
 		http.Redirect(w, r, signIn, http.StatusSeeOther)
 		return

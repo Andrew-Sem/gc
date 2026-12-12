@@ -19,6 +19,8 @@ type settingsForm struct {
 	InDescription bool
 	Saved         bool
 	Problem       string
+	PaceProblem   string
+	LimitProblem  string
 }
 
 func (s *server) settingsPage(w http.ResponseWriter, r *http.Request) {
@@ -44,26 +46,37 @@ func (s *server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		Merge:         r.FormValue("merge") != "",
 		InDescription: r.FormValue("report_in_description") != "",
 	}
+	s.applySettings(&form)
+	status := http.StatusOK
+	if !form.Saved {
+		status = http.StatusUnprocessableEntity
+	}
+	s.renderSettings(w, r, status, form)
+}
+
+func (s *server) applySettings(form *settingsForm) {
+	s.repoChanges.take()
+	defer s.repoChanges.give()
 	facts := s.journal.Facts()
+	if !domain.IsConnected(facts, form.Repository) {
+		form.Problem = "This repository is not connected"
+		return
+	}
 	pace, paceOK := wholeNumber(form.Pace, 0, domain.MaxPace)
 	limit, limitOK := wholeNumber(form.Limit, 1, domain.MaxLimit)
-	switch {
-	case !domain.IsConnected(facts, form.Repository):
-		form.Problem = "This repository is not connected"
-	case !paceOK:
-		form.Problem = "Pace must be a whole number of hours from 0 to 168"
-	case !limitOK:
-		form.Problem = "Maximum open must be a whole number from 1 to 100"
+	if !paceOK {
+		form.PaceProblem = "Pace must be a whole number of hours from 0 to 168"
 	}
-	if form.Problem != "" {
-		s.renderSettings(w, r, http.StatusUnprocessableEntity, form)
+	if !limitOK {
+		form.LimitProblem = "Maximum open must be a whole number from 1 to 100"
+	}
+	if !paceOK || !limitOK {
 		return
 	}
 	if !domain.RepositorySettings(facts, form.Repository).Same(pace, limit, form.Merge, form.InDescription) {
 		s.journal.Append(contract.RepositorySettingsChanged{Repository: form.Repository, Pace: pace, Limit: limit, Merge: form.Merge, ReportInDescription: form.InDescription, At: time.Now().UTC()})
 	}
 	form.Pace, form.Limit, form.Saved = strconv.Itoa(pace), strconv.Itoa(limit), true
-	s.renderSettings(w, r, http.StatusOK, form)
 }
 
 func wholeNumber(text string, min, max int) (int, bool) {

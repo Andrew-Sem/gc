@@ -34,8 +34,9 @@ for the wake-up.
 
 **Working run** — a run of the repository with `AgentRunStarted` and no `AgentRunFinished`.
 
-**Pending run request** — the latest `RunRequested` of the repository, when no
-`AdmissionApproved` or `AdmissionDeclined` of that repository was written after it.
+**Pending run request** — the latest `RunRequested` of the repository since startup, when no
+`AdmissionApproved`, `AdmissionDeclined`, or `RepositoryDisconnected` of that repository was
+written after it.
 
 ## Clauses
 
@@ -67,6 +68,10 @@ hour, follow that planned hour, not the moment the work starts.
 OPEN-1.1.8. A wake-up that starts late because the previous one took long still happens. Only a
 wake-up more than an hour late, as after the computer slept, is skipped, so that waking up never
 makes up several hours at once.
+
+OPEN-1.1.9. Once `gc` is writing an approval, a concurrent disconnect of that repository is
+recorded after the approval and, unless stopped (OPEN-2.8.4), the start of its run. This holds
+at a wake-up and on a run request alike.
 
 #### OPEN-1.2. There is room
 
@@ -107,7 +112,8 @@ OPEN-1.2 and OPEN-1.3.
 
 #### OPEN-2.1. Starting runs
 
-OPEN-2.1.1. Each `AdmissionApproved` starts one run for that repository.
+OPEN-2.1.1. Each `AdmissionApproved` starts one run for that repository unless `gc` stops
+before the run starts (OPEN-2.8.4).
 
 OPEN-2.1.2. A decline starts no run.
 
@@ -194,6 +200,12 @@ too, with the reason "gc stopped while GitHub was creating the PR", unless GitHu
 OPEN-2.8.2. Runs a stop cuts off together are closed in the order of their numbers, so the journal
 reads the same every time.
 
+OPEN-2.8.3. A stop during a sweep cancels the wake-up's remaining decisions and any run
+requests waiting for the sweep. None of them starts a run.
+
+OPEN-2.8.4. If `gc` stops while writing an approval, the approval stays in the journal but no
+run starts for it and the agent is not called.
+
 ### OPEN-3. Running now
 
 #### OPEN-3.1. The button
@@ -231,3 +243,11 @@ OPEN-3.2.1. Right after `RunRequested`, `gc` makes the decision of OPEN-1.2 and 
 repository alone, and an approval starts a run as at a wake-up (OPEN-2).
 
 OPEN-3.2.2. A `RunRequested` written before `gc` started makes no decision.
+
+OPEN-3.2.3. Disconnecting a repository cancels its undecided run requests, even if it is
+reconnected before the decision.
+
+OPEN-3.2.4. After reconnecting a repository, its old run requests no longer count as pending.
+
+OPEN-3.2.5. After a restart a request left undecided before the restart no longer counts as
+pending. With room and no working run, a new request gets the message of OPEN-3.1.2.

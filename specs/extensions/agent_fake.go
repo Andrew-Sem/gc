@@ -2,6 +2,7 @@ package extensions
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -54,10 +55,11 @@ type fakeClone struct {
 }
 
 type fakeWorld struct {
-	run    *AgentRun
-	remote *fakeRemote
-	mu     sync.Mutex
-	clones map[string]*fakeClone
+	run      *AgentRun
+	remote   *fakeRemote
+	mu       sync.Mutex
+	clones   map[string]*fakeClone
+	recorded map[string]string
 }
 
 func newFakeRemote(commits int, seed map[string]string) *fakeRemote {
@@ -103,10 +105,12 @@ func (t handlerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func (w *fakeWorld) Run(ctx context.Context, dir string, env []string, args ...string) (string, string, error) {
-	gitDir, workTree := filepath.Join(dir, ".git"), dir
+	vars := envMap(env)
+	gitDir := cmp.Or(vars["GIT_DIR"], filepath.Join(dir, ".git"))
+	workTree := cmp.Or(vars["GIT_WORK_TREE"], dir)
 	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
 		switch option := args[0]; {
-		case option == "-c":
+		case option == "-c" && len(args) > 1:
 			args = args[2:]
 			continue
 		case strings.HasPrefix(option, "--git-dir="):
@@ -132,7 +136,7 @@ func (w *fakeWorld) Run(ctx context.Context, dir string, env []string, args ...s
 		return "", "fatal: not a git repository", errors.New("exit status 128")
 	}
 	switch strings.Join(args, " ") {
-	case "rev-parse --abbrev-ref HEAD":
+	case "rev-parse --abbrev-ref HEAD", "branch --show-current":
 		return "main\n", "", nil
 	case "rev-list --count HEAD":
 		return "1\n", "", nil
@@ -142,22 +146,26 @@ func (w *fakeWorld) Run(ctx context.Context, dir string, env []string, args ...s
 			return "", err.Error(), errors.New("exit status 128")
 		}
 		return strings.Join(changed(clone.head.tree, tree), "\n"), "", nil
-	case "add --all":
+	case "add --all", "add -A":
 		tree, err := snapshot(workTree)
 		if err != nil {
 			return "", err.Error(), errors.New("exit status 128")
 		}
 		clone.index = tree
 		return "", "", nil
-	case "diff --cached --name-only --no-renames -z HEAD":
+	case "diff --cached --name-only --no-renames -z HEAD", "diff --cached --name-only --no-renames -z":
 		var out strings.Builder
 		for _, file := range changed(clone.head.tree, clone.index) {
 			out.WriteString(file + "\x00")
 		}
 		return out.String(), "", nil
 	}
+	operands := args[1:]
+	if (args[0] == "commit" || args[0] == "push") && len(operands) > 0 && operands[0] == "--no-verify" {
+		operands = operands[1:]
+	}
 	switch {
-	case len(args) == 4 && args[0] == "add" && args[1] == "--force" && args[2] == "--":
+	case len(args) == 4 && args[0] == "add" && (args[1] == "--force" || args[1] == "-f") && args[2] == "--":
 		tree, err := snapshot(workTree)
 		if err != nil {
 			return "", err.Error(), errors.New("exit status 128")
@@ -169,11 +177,10 @@ func (w *fakeWorld) Run(ctx context.Context, dir string, env []string, args ...s
 			delete(clone.index, args[3])
 		}
 		return "", "", nil
-	case len(args) == 4 && args[0] == "commit" && args[1] == "--no-verify" && args[2] == "--message":
+	case args[0] == "commit" && len(operands) == 2 && (operands[0] == "--message" || operands[0] == "-m"):
 		if len(changed(clone.head.tree, clone.index)) == 0 {
 			return "nothing to commit", "", errors.New("exit status 1")
 		}
-		vars := envMap(env)
 		clone.head = &fakeCommit{
 			parent:    clone.head,
 			tree:      clone.index,
@@ -181,12 +188,12 @@ func (w *fakeWorld) Run(ctx context.Context, dir string, env []string, args ...s
 			committer: vars["GIT_COMMITTER_NAME"] + " <" + vars["GIT_COMMITTER_EMAIL"] + ">",
 		}
 		return "", "", nil
-	case len(args) == 4 && args[0] == "push" && args[1] == "--no-verify" && args[2] == "origin" && strings.HasPrefix(args[3], "HEAD:refs/heads/"):
+	case args[0] == "push" && len(operands) == 2 && operands[0] == "origin" && strings.HasPrefix(operands[1], "HEAD:refs/heads/"):
 		if !w.authenticated(env, "git-receive-pack") {
 			return "", "fatal: Authentication failed", errors.New("exit status 128")
 		}
 		w.remote.mu.Lock()
-		w.remote.branches[strings.TrimPrefix(args[3], "HEAD:refs/heads/")] = clone.head
+		w.remote.branches[strings.TrimPrefix(operands[1], "HEAD:refs/heads/")] = clone.head
 		w.remote.mu.Unlock()
 		return "", "", nil
 	}
@@ -194,10 +201,11 @@ func (w *fakeWorld) Run(ctx context.Context, dir string, env []string, args ...s
 }
 
 func (w *fakeWorld) clone(env []string, args []string) (string, string, error) {
-	if len(args) != 5 || args[0] != "--depth" || args[1] != "1" || args[2] != "--single-branch" {
+	singleBranch := len(args) == 4 || len(args) == 5 && args[2] == "--single-branch"
+	if !singleBranch || args[0] != "--depth" || args[1] != "1" {
 		return "", "fake git does not know: git clone " + strings.Join(args, " "), errors.New("exit status 129")
 	}
-	address, dir := args[3], args[4]
+	address, dir := args[len(args)-2], args[len(args)-1]
 	if !w.authenticated(env, "git-upload-pack") {
 		return "", "fatal: Authentication failed for " + address, errors.New("exit status 128")
 	}
@@ -245,7 +253,19 @@ func (w *fakeWorld) cloneAt(gitDir string) (*fakeClone, error) {
 }
 
 func (w *fakeWorld) authenticated(env []string, service string) bool {
-	header := envMap(env)["GIT_CONFIG_VALUE_0"]
+	config := envMap(env)
+	count, err := strconv.Atoi(config["GIT_CONFIG_COUNT"])
+	if err != nil || count > len(config) {
+		return false
+	}
+	var header string
+	for i := range count {
+		index := strconv.Itoa(i)
+		switch strings.ToLower(config["GIT_CONFIG_KEY_"+index]) {
+		case "http.extraheader", "http." + fakeGitHubAddress + "/.extraheader":
+			header = config["GIT_CONFIG_VALUE_"+index]
+		}
+	}
 	encoded, found := strings.CutPrefix(header, "Authorization: Basic ")
 	if !found {
 		return false
@@ -258,9 +278,7 @@ func (w *fakeWorld) authenticated(env []string, service string) bool {
 	if user == "" || !w.run.tokenValid(token) {
 		return false
 	}
-	w.mu.Lock()
-	w.run.gitAuthenticated[service] = token
-	w.mu.Unlock()
+	w.run.gitAuthenticated.Store(service, token)
 	return true
 }
 
@@ -347,9 +365,8 @@ func (e fakeExit) Error() string {
 
 func (w *fakeWorld) RunProcess(ctx context.Context, p agent.Process) error {
 	records := w.run.records
-	write := func(name, content string) {
-		os.WriteFile(filepath.Join(records, name), []byte(content), 0o600)
-	}
+	w.recorded = map[string]string{}
+	write := func(name, content string) { w.recorded[name] = content }
 	var args strings.Builder
 	for _, arg := range p.Args {
 		args.WriteString(arg + "\x00")
@@ -395,9 +412,11 @@ func (w *fakeWorld) RunProcess(ctx context.Context, p agent.Process) error {
 			write("in-working-copy", "yes\n")
 		}
 	}
-	os.RemoveAll(filepath.Join(records, "copy"))
-	if err := os.CopyFS(filepath.Join(records, "copy"), os.DirFS(p.Dir)); err != nil {
-		return fmt.Errorf("fake agent cannot copy the working copy: %w", err)
+	if w.run.copyWorkTree {
+		os.RemoveAll(filepath.Join(records, "copy"))
+		if err := os.CopyFS(filepath.Join(records, "copy"), os.DirFS(p.Dir)); err != nil {
+			return fmt.Errorf("fake agent cannot copy the working copy: %w", err)
+		}
 	}
 	run := &fakeCodexRun{ctx: ctx, dir: p.Dir, env: p.Env, answer: answer, stdout: p.Stdout, stderr: p.Stderr, run: w.run}
 	for _, step := range append(slices.Clone(w.run.steps), w.run.finalSteps...) {

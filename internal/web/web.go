@@ -40,6 +40,8 @@ const (
 type server struct {
 	deps          contract.Dependencies
 	journal       contract.Journal
+	repoChanges   turn
+	firstFact     int
 	webhooks      sync.Mutex
 	deliveries    map[string]bool
 	logins        logins
@@ -48,7 +50,11 @@ type server struct {
 }
 
 func New(deps contract.Dependencies) http.Handler {
-	s := &server{deps: deps, journal: deps.Journal, deliveries: map[string]bool{}}
+	return handlerSince(deps, 0, newTurn())
+}
+
+func handlerSince(deps contract.Dependencies, firstFact int, repoChanges turn) http.Handler {
+	s := &server{deps: deps, journal: deps.Journal, firstFact: firstFact, repoChanges: repoChanges, deliveries: map[string]bool{}}
 	mux := http.NewServeMux()
 	mux.Handle("GET /static/", ui.Static())
 	mux.Handle("GET /{$}", http.RedirectHandler("/repositories", http.StatusFound))
@@ -98,14 +104,16 @@ func (s *server) runsPage(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) pullsPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := pullsView(domain.OpenPulls(s.journal.Facts()), domain.MergeRateOf(s.journal.Facts())).Render(r.Context(), w); err != nil {
+	facts := s.journal.Facts()
+	if err := pullsView(domain.OpenPulls(facts), domain.MergeRateOf(facts)).Render(r.Context(), w); err != nil {
 		http.Error(w, "cannot render the page", http.StatusInternalServerError)
 	}
 }
 
 func (s *server) pullsPanel(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := pullsPanel(domain.OpenPulls(s.journal.Facts()), domain.MergeRateOf(s.journal.Facts())).Render(r.Context(), w); err != nil {
+	facts := s.journal.Facts()
+	if err := pullsPanel(domain.OpenPulls(facts), domain.MergeRateOf(facts)).Render(r.Context(), w); err != nil {
 		http.Error(w, "cannot render the panel", http.StatusInternalServerError)
 	}
 }
@@ -173,28 +181,38 @@ func (s *server) connectRepository(w http.ResponseWriter, r *http.Request) {
 		s.renderPanel(w, r, http.StatusUnprocessableEntity, noAccess)
 		return
 	}
-	s.journal.Append(contract.RepositoryConnected{FullName: fullName})
+	s.setConnected(fullName, true)
 	s.renderPanel(w, r, http.StatusOK, noProblem)
 }
 
 func (s *server) disconnectRepository(w http.ResponseWriter, r *http.Request) {
 	fullName := normalize(r.PathValue("owner") + "/" + r.PathValue("name"))
-	if domain.IsConnected(s.journal.Facts(), fullName) {
+	s.setConnected(fullName, false)
+	s.renderPanel(w, r, http.StatusOK, noProblem)
+}
+
+func (s *server) setConnected(fullName string, connected bool) {
+	s.repoChanges.take()
+	defer s.repoChanges.give()
+	if domain.IsConnected(s.journal.Facts(), fullName) == connected {
+		return
+	}
+	if connected {
+		s.journal.Append(contract.RepositoryConnected{FullName: fullName})
+	} else {
 		s.journal.Append(contract.RepositoryDisconnected{FullName: fullName})
 	}
-	s.renderPanel(w, r, http.StatusOK, noProblem)
 }
 
 func (s *server) requestRun(w http.ResponseWriter, r *http.Request) {
 	fullName := normalize(r.PathValue("owner") + "/" + r.PathValue("name"))
-	if !domain.IsConnected(s.journal.Facts(), fullName) {
+	facts, ok := s.enqueue(fullName, contract.RunRequested{Repository: fullName})
+	if !ok {
 		s.renderPanel(w, r, http.StatusUnprocessableEntity, notConnected)
 		return
 	}
-	facts := s.journal.Facts()
-	running, pending := domain.WorkingRun(facts, fullName), domain.PendingRunRequest(facts, fullName)
+	running, pending := domain.WorkingRun(facts, fullName), domain.PendingRunRequest(facts[s.firstFact:], fullName)
 	open, limit, room := domain.HasRoom(facts, fullName)
-	s.journal.Append(contract.RunRequested{Repository: fullName})
 	switch {
 	case running != 0:
 		s.renderPanelWith(w, r, http.StatusOK, panelState{problem: alreadyRunning, running: running})
@@ -211,12 +229,22 @@ func (s *server) requestRun(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) requestSweep(w http.ResponseWriter, r *http.Request) {
 	fullName := normalize(r.PathValue("owner") + "/" + r.PathValue("name"))
-	if !domain.IsConnected(s.journal.Facts(), fullName) {
+	if _, ok := s.enqueue(fullName, contract.SweepRequested{Repository: fullName}); !ok {
 		s.renderPanel(w, r, http.StatusUnprocessableEntity, notConnected)
 		return
 	}
-	s.journal.Append(contract.SweepRequested{Repository: fullName})
 	s.renderPanel(w, r, http.StatusOK, sweepRequested)
+}
+
+func (s *server) enqueue(repository string, request contract.Fact) ([]contract.Fact, bool) {
+	s.repoChanges.take()
+	defer s.repoChanges.give()
+	facts := s.journal.Facts()
+	if !domain.IsConnected(facts, repository) {
+		return nil, false
+	}
+	s.journal.Append(request)
+	return facts, true
 }
 
 func normalize(fullName string) string {
@@ -224,6 +252,7 @@ func normalize(fullName string) string {
 }
 
 type panelState struct {
+	input       string
 	problem     problem
 	repository  string
 	open, limit int
@@ -231,7 +260,11 @@ type panelState struct {
 }
 
 func (s *server) renderPanel(w http.ResponseWriter, r *http.Request, status int, p problem) {
-	s.renderPanelWith(w, r, status, panelState{problem: p})
+	state := panelState{problem: p}
+	if status >= 400 && r.URL.Path == "/repositories" {
+		state.input = r.FormValue("repo")
+	}
+	s.renderPanelWith(w, r, status, state)
 }
 
 func (s *server) renderPanelWith(w http.ResponseWriter, r *http.Request, status int, state panelState) {

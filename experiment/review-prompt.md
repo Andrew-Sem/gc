@@ -16,7 +16,7 @@ Rules:
 
 - Do not modify anything in the run directory. If you need to build or run the project, copy
   `workspace/` into your current working directory first and work on the copy.
-- Do not read anything under `/Users/andrew/Projects/my/garbage-collector` and do not read
+- Do not read anything under `/Users/andrew/Projects/my/gc` or the old `garbage-collector` tree, or in
   other run directories under `/Users/andrew/gc-rebuilds`.
 - Other attempts may run at the same time on this machine. If you start the binary, use a
   random free port (never 8080) and a small local fake GitHub; stop everything you start.

@@ -24,7 +24,8 @@ type CheckRun struct {
 }
 
 func (r CheckRun) Snapshot() (contract.CheckRun, bool) {
-	if r.ID == nil || r.Name == nil || r.App == nil || r.App.ID == nil || r.HeadSHA == nil || r.Status == nil || r.StartedAt == nil {
+	if r.ID == nil || r.Name == nil || *r.Name == "" || r.App == nil || r.App.ID == nil ||
+		r.HeadSHA == nil || *r.HeadSHA == "" || r.Status == nil || *r.Status == "" || r.StartedAt == nil {
 		return contract.CheckRun{}, false
 	}
 	run := contract.CheckRun{
@@ -42,6 +43,7 @@ func (r CheckRun) Snapshot() (contract.CheckRun, bool) {
 
 func (c *Client) RequiredChecks(ctx context.Context, fullName, token, branch string) ([]contract.RequiredCheck, error) {
 	var answer struct {
+		Name       string `json:"name"`
 		Protection struct {
 			RequiredStatusChecks struct {
 				Contexts []string `json:"contexts"`
@@ -55,41 +57,51 @@ func (c *Client) RequiredChecks(ctx context.Context, fullName, token, branch str
 	if err := c.get(ctx, c.repositoryURL(fullName)+"/branches/"+escapeBranch(branch), token, &answer); err != nil {
 		return nil, err
 	}
+	if answer.Name != branch {
+		return nil, fmt.Errorf("%w: missing requested base branch", ErrFailed)
+	}
 	required := []contract.RequiredCheck{}
 	checks := answer.Protection.RequiredStatusChecks
-	if len(checks.Checks) > 0 {
-		for _, check := range checks.Checks {
-			appID := int64(0)
-			if check.AppID != nil && *check.AppID > 0 {
-				appID = *check.AppID
-			}
-			required = append(required, contract.RequiredCheck{Name: check.Context, AppID: appID})
+	named := make(map[string]bool, len(checks.Checks))
+	for _, check := range checks.Checks {
+		if check.Context == "" {
+			return nil, fmt.Errorf("%w: unnamed required check", ErrFailed)
 		}
-		return required, nil
+		appID := int64(0)
+		if check.AppID != nil && *check.AppID > 0 {
+			appID = *check.AppID
+		}
+		required = append(required, contract.RequiredCheck{Name: check.Context, AppID: appID})
+		named[check.Context] = true
 	}
 	for _, name := range checks.Contexts {
-		required = append(required, contract.RequiredCheck{Name: name})
+		if name == "" {
+			return nil, fmt.Errorf("%w: unnamed required context", ErrFailed)
+		}
+		if !named[name] {
+			required = append(required, contract.RequiredCheck{Name: name})
+		}
 	}
 	return required, nil
 }
 
 func (c *Client) CheckRuns(ctx context.Context, fullName, token, head string) ([]contract.CheckRun, error) {
 	var answer struct {
-		TotalCount int        `json:"total_count"`
+		TotalCount *int       `json:"total_count"`
 		CheckRuns  []CheckRun `json:"check_runs"`
 	}
-	endpoint := fmt.Sprintf("%s/commits/%s/check-runs?per_page=%d", c.repositoryURL(fullName), escapeBranch(head), checkRunsPage)
+	endpoint := fmt.Sprintf("%s/commits/%s/check-runs?per_page=%d&filter=all", c.repositoryURL(fullName), escapeBranch(head), checkRunsPage)
 	if err := c.get(ctx, endpoint, token, &answer); err != nil {
 		return nil, err
 	}
-	if answer.TotalCount > len(answer.CheckRuns) {
-		return nil, fmt.Errorf("%w: %d check runs, more than one page", ErrFailed, answer.TotalCount)
+	if answer.TotalCount == nil || answer.CheckRuns == nil || *answer.TotalCount != len(answer.CheckRuns) {
+		return nil, fmt.Errorf("%w: incomplete check runs page", ErrFailed)
 	}
 	runs := []contract.CheckRun{}
 	for _, raw := range answer.CheckRuns {
 		run, complete := raw.Snapshot()
-		if !complete {
-			return nil, fmt.Errorf("%w: a check run without its fields", ErrFailed)
+		if !complete || run.HeadSHA != head {
+			return nil, fmt.Errorf("%w: invalid check run for this head", ErrFailed)
 		}
 		runs = append(runs, run)
 	}

@@ -18,7 +18,7 @@ on the repository.
 **Connected repository** — one whose latest journal fact about that repository is
 `RepositoryConnected`, not `RepositoryDisconnected`.
 
-**Repositories page** — `/repositories`: the connect form and the list of connected
+**Repositories page** — `GET /repositories`: the connect form and the list of connected
 repositories. The form and buttons submit through htmx; the response is the updated block with
 the list and, if something went wrong, an error message.
 
@@ -28,7 +28,22 @@ the list and, if something went wrong, an error message.
 
 #### REPO-1.1. Connect form
 
-REPO-1.1.1. The repositories page shows a connect form with a single `owner/name` field.
+REPO-1.1.1. `GET /repositories` answers 200 with a connect form that sends `POST /repositories`
+(`form[hx-post="/repositories"]`). Its only input is `repo`, the `owner/name` to connect. The form
+is in `#repositories-panel` with `hx-target="#repositories-panel"` and `hx-swap="outerHTML"`.
+
+REPO-1.1.4. The required "Repository" field has a visible hint, "Choose a suggestion or enter
+owner/name.", linked by `aria-describedby` so it remains available while typing.
+
+REPO-1.1.5. When `POST /repositories` answers 422, the `repo` field has `aria-invalid="true"`
+and `aria-describedby` also points to the alert text for that name.
+
+REPO-1.1.6. A GitHub failure (502) does not mark the repository name invalid.
+
+REPO-1.1.7. On a 422 or 502 connect response the form keeps the submitted repository name,
+including its casing, so the operator can correct it or retry.
+
+REPO-1.1.8. A successful connect response clears the repository field.
 
 REPO-1.1.3. The field suggests the repositories the GitHub App reaches: it is tied to the list
 `#repository-options`, which loads `GET /repositories/options`. That answers 200 with
@@ -69,6 +84,9 @@ and the page shows the error "GitHub moved this repository. Enter its current na
 REPO-1.4.1. Connecting an already connected repository writes no facts (response 200).
 
 REPO-1.4.2. Connecting an already connected repository does not ask GitHub.
+
+REPO-1.4.3. When two requests to connect the same unconnected repository overlap and access
+passes, both answer 200 and together write one `RepositoryConnected`.
 
 #### REPO-1.5. The name is malformed
 
@@ -114,6 +132,9 @@ error "GitHub rejected the app. Check the GitHub App in setup."
 
 REPO-1.8.2. GitHub rejects the app's credentials when it answers 401.
 
+REPO-1.8.3. The word "setup" in that error is a `button[data-open-settings]` for opening the
+account settings, not a link back into the completed wizard.
+
 #### REPO-1.9. GitHub fails
 
 REPO-1.9.1. If GitHub answers with any other error, for example 400, 500, 502, or 503, no fact
@@ -147,6 +168,9 @@ REPO-2.1.3. Each row of the list reads as the repository name, its settings (SET
 [open pull requests contract](open-pull-requests.md)), its "Sweep now" button (MERGE-4.1.1 of the
 [merge contract](merge-pull-requests.md)), its "Disconnect" button, and its "Settings" link.
 
+REPO-2.1.4. Each action's accessible name identifies its repository: "Run now for owner/name",
+"Sweep now for owner/name", "Disconnect owner/name", and "Settings for owner/name".
+
 #### REPO-2.2. Order
 
 REPO-2.2.1. The page and updated list responses show the most recently connected repository
@@ -160,8 +184,9 @@ including when the submitted name differs only in casing or surrounding spaces.
 
 #### REPO-2.3. Updated block
 
-REPO-2.3.1. The response to the connect form or a disconnect button is the updated block, not
-a whole page: the connect form, the list, and the error if there is one.
+REPO-2.3.1. The response to the connect form or a disconnect button is the updated
+`#repositories-panel` of REPO-1.1.1, not a whole page: the connect form, the list `#repositories`,
+and the error if there is one.
 
 #### REPO-2.4. The admin's address
 
@@ -174,7 +199,8 @@ REPO-2.4.2. Any other path the admin does not have answers 404.
 
 #### REPO-3.1. Disconnect button
 
-REPO-3.1.1. Each repository in the list has a disconnect button next to it.
+REPO-3.1.1. Each repository's `li[data-repository="<owner>/<name>"]` in the list has a
+disconnect button that sends `POST /repositories/<owner>/<name>/disconnect` through `hx-post`.
 
 #### REPO-3.2. Disconnecting a connected repository
 
@@ -189,6 +215,9 @@ REPO-3.2.3. The repository name in a disconnect request is normalized like a sub
 #### REPO-3.3. Disconnecting a repository that is not connected
 
 REPO-3.3.1. Disconnecting a repository that is not connected writes no facts (response 200).
+
+REPO-3.3.2. When two requests to disconnect the same connected repository overlap, both
+answer 200 and together write one `RepositoryDisconnected`.
 
 #### REPO-3.4. History
 

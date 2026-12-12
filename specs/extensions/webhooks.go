@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -49,7 +50,7 @@ func RawDelivery(event, body string) spec.Request {
 	return spec.Post("/webhooks/github").
 		WithHeader("X-GitHub-Event", event).
 		WithHeader("X-GitHub-Delivery", nextDeliveryID()).
-		WithHeader("X-Hub-Signature-256", signature([]byte(body))).
+		WithHeader("X-Hub-Signature-256", signatureWith(fakeWebhookSecret, body)).
 		WithBody("application/json", body)
 }
 
@@ -91,16 +92,12 @@ func marshal(payload map[string]any) string {
 // PullRequestDeliverySignedWithEmptyKey is what anyone can sign when gc has no webhook secret.
 func PullRequestDeliverySignedWithEmptyKey(pr PullRequest) spec.Request {
 	body := marshal(pullRequestPayload(pr))
-	return RawDelivery("pull_request", body).WithHeader("X-Hub-Signature-256", signatureWith("", []byte(body)))
+	return RawDelivery("pull_request", body).WithHeader("X-Hub-Signature-256", signatureWith("", body))
 }
 
-func signature(body []byte) string {
-	return signatureWith(fakeWebhookSecret, body)
-}
-
-func signatureWith(key string, body []byte) string {
+func signatureWith(key, body string) string {
 	mac := hmac.New(sha256.New, []byte(key))
-	mac.Write(body)
+	io.Copy(mac, io.LimitReader(strings.NewReader(body), int64(len(body))))
 	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
 }
 

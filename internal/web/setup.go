@@ -212,6 +212,7 @@ type setupForm struct {
 	status       setupStatus
 	firstStart   bool
 	problem      string
+	invalidField string
 	user         string
 	publicURL    string
 	organization string
@@ -310,12 +311,23 @@ func (s *server) renderSetup(w http.ResponseWriter, r *http.Request, status int,
 	page.WriteTo(w)
 }
 
+func (s *server) loginAlreadySaved(w http.ResponseWriter, r *http.Request, form setupForm) bool {
+	if !form.status.login {
+		return false
+	}
+	if !s.signedIn(r, form.status) {
+		refuse(w, r)
+		return true
+	}
+	form.problem = "The login is already saved"
+	s.renderSetup(w, r, http.StatusConflict, form)
+	return true
+}
+
 // checkCode is the first half of the login step: a right setup code unlocks the login fields.
 func (s *server) checkCode(w http.ResponseWriter, r *http.Request) {
 	form := s.setupForm(r)
-	if form.status.login {
-		form.problem = "The login is already saved"
-		s.renderSetup(w, r, http.StatusConflict, form)
+	if s.loginAlreadySaved(w, r, form) {
 		return
 	}
 	if !sameSetupCode(r.FormValue("code"), s.deps.SetupCode) {
@@ -329,9 +341,7 @@ func (s *server) checkCode(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) saveLogin(w http.ResponseWriter, r *http.Request) {
 	form := s.setupForm(r)
-	if form.status.login {
-		form.problem = "The login is already saved"
-		s.renderSetup(w, r, http.StatusConflict, form)
+	if s.loginAlreadySaved(w, r, form) {
 		return
 	}
 	user, password := strings.TrimSpace(r.FormValue("user")), r.FormValue("password")
@@ -346,14 +356,26 @@ func (s *server) saveLogin(w http.ResponseWriter, r *http.Request) {
 		s.renderSetup(w, r, http.StatusUnprocessableEntity, form)
 		return
 	}
-	hash := HashPassword(password, passwordRounds)
+	if !s.saveFirstLogin(user, HashPassword(password, passwordRounds)) {
+		refuse(w, r)
+		return
+	}
+	s.deps.Journal.Append(contract.LoginSaved{At: time.Now().UTC()})
+	startSession(w, r, user, s.deps.Vault)
+	http.Redirect(w, r, "/setup", http.StatusSeeOther)
+}
+
+func (s *server) saveFirstLogin(user, hash string) bool {
+	s.logins.mu.Lock()
+	defer s.logins.mu.Unlock()
+	if s.deps.Vault.Secret(contract.SecretAdminUser) != "" {
+		return false
+	}
 	s.deps.Vault.SetSecrets(map[string]string{
 		contract.SecretAdminUser:     user,
 		contract.SecretAdminPassword: hash,
 	})
-	s.deps.Journal.Append(contract.LoginSaved{At: time.Now().UTC()})
-	startSession(w, r, user, s.deps.Vault)
-	http.Redirect(w, r, "/setup", http.StatusSeeOther)
+	return true
 }
 
 var accountName = regexp.MustCompile(`^[A-Za-z0-9](?:-?[A-Za-z0-9]){0,38}$`)
@@ -383,11 +405,13 @@ func (s *server) startGitHubApp(w http.ResponseWriter, r *http.Request) {
 	form.publicURL, form.organization = r.FormValue("public_url"), strings.TrimSpace(r.FormValue("organization"))
 	address, valid := domain.NormalizeBaseURL(form.publicURL)
 	if !valid || address == "" {
+		form.invalidField = "public_url"
 		form.problem = "Enter the address where GitHub reaches gc, such as https://gc.example.com"
 		s.renderSetup(w, r, http.StatusUnprocessableEntity, form)
 		return
 	}
 	if form.organization != "" && !accountName.MatchString(form.organization) {
+		form.invalidField = "organization"
 		form.problem = "Enter the organization as it appears in its GitHub address"
 		s.renderSetup(w, r, http.StatusUnprocessableEntity, form)
 		return
@@ -480,9 +504,10 @@ func (s *server) finishGitHubApp(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) saveOpenAIKey(w http.ResponseWriter, r *http.Request) {
-	refuse := func(status int, problem string) {
+	refuse := func(status int, field, problem string) {
 		form := s.setupForm(r)
 		form.open = "openai"
+		form.invalidField = field
 		form.problem = problem
 		if _, sent := r.PostForm["openai_base_url"]; sent {
 			form.openAIBaseURL = r.PostFormValue("openai_base_url")
@@ -491,7 +516,7 @@ func (s *server) saveOpenAIKey(w http.ResponseWriter, r *http.Request) {
 	}
 	key := strings.TrimSpace(r.FormValue("openai_api_key"))
 	if key == "" {
-		refuse(http.StatusUnprocessableEntity, "Enter the OpenAI key")
+		refuse(http.StatusUnprocessableEntity, "openai_api_key", "Enter the OpenAI key")
 		return
 	}
 	inEffect := domain.OpenAIBaseURL(s.journal.Facts())
@@ -499,13 +524,17 @@ func (s *server) saveOpenAIKey(w http.ResponseWriter, r *http.Request) {
 	if _, sent := r.PostForm["openai_base_url"]; sent {
 		normalized, valid := domain.NormalizeBaseURL(r.PostFormValue("openai_base_url"))
 		if !valid {
-			refuse(http.StatusUnprocessableEntity, "Enter an absolute http or https URL without credentials, query, or fragment")
+			refuse(http.StatusUnprocessableEntity, "openai_base_url", "Enter an absolute http or https URL without credentials, query, or fragment")
 			return
 		}
 		base = normalized
 	}
 	if problem, status := s.checkOpenAIKey(r.Context(), key, base); problem != "" {
-		refuse(status, problem)
+		field := ""
+		if status == http.StatusUnprocessableEntity {
+			field = "openai_api_key"
+		}
+		refuse(status, field, problem)
 		return
 	}
 	before := statusOf(s.deps.Vault)
@@ -534,7 +563,11 @@ func (s *server) checkOpenAIKey(ctx context.Context, key, base string) (problem 
 		return unreachable, http.StatusBadGateway
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
-	resp, err := (&http.Client{Transport: s.deps.OpenAI.Transport}).Do(req)
+	client := http.Client{
+		Transport:     s.deps.OpenAI.Transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		log.Printf("cannot check the OpenAI key at %s: %v", base, errors.Unwrap(err))
 		return unreachable, http.StatusBadGateway
@@ -543,7 +576,7 @@ func (s *server) checkOpenAIKey(ctx context.Context, key, base string) (problem 
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		return name + " did not accept this key. Check that you copied all of it.", http.StatusUnprocessableEntity
-	case resp.StatusCode >= 300:
+	case resp.StatusCode < 200 || resp.StatusCode >= 300:
 		log.Printf("cannot check the OpenAI key at %s: %s", base, resp.Status)
 		return unreachable, http.StatusBadGateway
 	}

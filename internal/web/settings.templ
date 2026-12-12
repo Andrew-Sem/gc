@@ -5,7 +5,7 @@ import "github.com/Andrew-Sem/gc/ui"
 templ settingsView(form settingsForm) {
 	@ui.Page("Settings of "+form.Repository, ui.Repositories) {
 		@ui.Narrow() {
-			<div class="flex flex-col gap-2">
+			<div class="flex min-w-0 flex-col gap-2 wrap-anywhere">
 				@ui.BackLink("/repositories", "Repositories")
 				@ui.Heading(form.Repository, "How often Garbage Collector works on this repository and what it does with its PRs.")
 			</div>
@@ -16,16 +16,10 @@ templ settingsView(form settingsForm) {
 
 templ settingsPanel(form settingsForm) {
 	<section id="settings-panel" hx-target="#settings-panel" hx-swap="outerHTML">
-		<form hx-post={ settingsPath(form.Repository) } class="flex flex-col gap-8 rounded-xl border bg-card p-6 text-card-foreground shadow-xs md:p-8">
+		<form method="post" action={ templ.SafeURL(settingsPath(form.Repository)) } hx-post={ settingsPath(form.Repository) } hx-target="closest #settings-panel" class="flex flex-col gap-6 rounded-xl border bg-card p-4 text-card-foreground shadow-xs sm:gap-8 sm:p-6 md:p-8">
 			@ui.SettingSection("Schedule") {
-				@ui.SettingRow("Run every", "0 runs it only on Run now.", "setting-pace") {
-					<input id="setting-pace" name="pace" value={ form.Pace } inputmode="numeric" required aria-describedby="setting-pace-hint" class={ ui.NumberInput }/>
-					<span class="w-10 text-sm text-muted-foreground">hours</span>
-				}
-				@ui.SettingRow("Open PRs at most", "No new PR while this many are open.", "setting-limit") {
-					<input id="setting-limit" name="limit" value={ form.Limit } inputmode="numeric" required aria-describedby="setting-limit-hint" class={ ui.NumberInput }/>
-					<span class="w-10 text-sm text-muted-foreground">PRs</span>
-				}
+				@scheduleSetting("Pace", "1 to 168 hours. Set to 0 to use Run now only.", "pace", form.Pace, "hours", form.PaceProblem)
+				@scheduleSetting("Maximum open", "1 to 100 PRs. No new PR opens at the limit.", "limit", form.Limit, "PRs", form.LimitProblem)
 			}
 			@ui.SettingSection("Pull requests") {
 				@ui.SettingRow("Merge green PRs", "Merge a PR once all its checks pass.", "setting-merge") {
@@ -35,19 +29,56 @@ templ settingsPanel(form settingsForm) {
 					<input id="setting-report" type="checkbox" name="report_in_description" checked?={ form.InDescription } aria-describedby="setting-report-hint" class={ ui.Switch }/>
 				}
 			}
-			<div class="flex flex-col gap-3">
-				if form.Problem != "" {
-					@ui.Alert() {
-						{ form.Problem }
-					}
-				}
-				<div class="flex items-center justify-end gap-3">
-					if form.Saved {
-						@ui.Saved()
-					}
-					<button class={ ui.Button(ui.Primary, ui.Regular) }>Save</button>
-				</div>
-			</div>
+			@settingsSave("save-repository-settings", form.Problem, form.Saved)
 		</form>
 	</section>
+}
+
+templ scheduleSetting(label, hint, name, value, unit, problem string) {
+	<div>
+		@ui.SettingRow(label, hint, "setting-"+name) {
+			<ui-input name={ name } default-value={ value } required class="contents">
+				<input { settingAttributes("setting-"+name, problem)... } name={ name } value={ value } inputmode="numeric" required class={ ui.NumberInput }/>
+			</ui-input>
+			<span class="w-10 text-sm text-muted-foreground">{ unit }</span>
+		}
+		@settingError("setting-"+name, problem)
+	</div>
+}
+
+func settingAttributes(id, problem string) templ.Attributes {
+	attrs := templ.Attributes{"id": id, "aria-describedby": id + "-hint"}
+	if problem != "" {
+		attrs["aria-invalid"] = "true"
+		attrs["aria-describedby"] = id + "-hint " + id + "-error"
+	}
+	return attrs
+}
+
+templ settingError(id, problem string) {
+	if problem != "" {
+		<div class="pb-3 wrap-anywhere">
+			@ui.Alert() {
+				<span id={ id + "-error" }>{ problem }</span>
+			}
+		</div>
+	}
+}
+
+templ settingsSave(id, problem string, saved bool) {
+	<div class="flex flex-col gap-3">
+		if problem != "" {
+			@ui.Alert() {
+				{ problem }
+			}
+		}
+		<div class="flex flex-wrap items-center justify-end gap-3">
+			if saved {
+				@ui.Saved()
+			}
+			<ui-button type="submit" class="contents">
+				<button id={ id } type="submit" class={ ui.Button(ui.Primary, ui.Regular) }>Save</button>
+			</ui-button>
+		</div>
+	</div>
 }

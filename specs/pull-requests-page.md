@@ -56,6 +56,9 @@ in the journal.
 
 PULLS-1.1.4. With no open PRs, the page shows "No open PRs" and no rows.
 
+PULLS-1.1.7. In place of an empty table, the panel offers "View recent runs" as
+`a#pulls-runs` linking to `/runs`.
+
 PULLS-1.1.5. The page includes the shared interface head `ui.Head`.
 
 PULLS-1.1.6. Opening the page writes no facts.
@@ -66,6 +69,10 @@ PULLS-1.2.1. The repository cell shows the repository's `owner/name`.
 
 PULLS-1.2.2. The number cell shows "#<number>", a link to
 `https://github.com/<owner>/<name>/pull/<number>`.
+
+PULLS-1.2.3. The table is named "Open pull requests". Its `th[scope="col"]` headings are
+Repository, PR, Checks, Decision and Reason, in that order. Each cell repeats its heading in
+`data-label` for narrow screens.
 
 #### PULLS-1.3. The decision
 
@@ -135,6 +142,9 @@ PULLS-3.1.2. On the page and in the `GET /pulls/panel` answer, the panel has
 `hx-swap="outerHTML"`.
 
 PULLS-3.1.3. `GET /pulls/panel` writes no facts.
+
+PULLS-3.1.4. The PR link has id `pull-<owner>--<name>-<number>` and the accessible name
+"PR #<number> in <owner/name> on GitHub", so PRs with the same number remain distinguishable.
 
 #### PULLS-3.2. The page
 

@@ -7,9 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
+	"path/filepath"
 	"reflect"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/Andrew-Sem/gc/framework/journal"
 	"github.com/Andrew-Sem/gc/specs/contract"
@@ -46,6 +49,9 @@ var kinds = map[string]func([]byte) (contract.Fact, error){
 
 func decode[F contract.Fact](data []byte) (contract.Fact, error) {
 	var fact F
+	if !utf8.Valid(data) {
+		return fact, errors.New("the fact is not valid UTF-8")
+	}
 	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
 		return fact, errors.New("the fact is null")
 	}
@@ -67,7 +73,11 @@ func Open(path string, onWriteFailure func(error)) (*Journal, error) {
 	if err := checkDatabase(path); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", path)
+	file := url.URL{Scheme: "file", OmitHost: true, Path: filepath.ToSlash(path), RawQuery: "mode=rw"}
+	if !filepath.IsAbs(path) {
+		file.Path = "./" + file.Path
+	}
+	db, err := sql.Open("sqlite", file.String())
 	if err != nil {
 		return nil, err
 	}

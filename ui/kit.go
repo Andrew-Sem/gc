@@ -8,7 +8,7 @@ type ButtonVariant string
 const (
 	Primary     ButtonVariant = "bg-primary text-primary-foreground hover:bg-primary/90"
 	Secondary   ButtonVariant = "bg-secondary text-secondary-foreground hover:bg-secondary/80"
-	Outline     ButtonVariant = "border bg-background hover:bg-accent hover:text-accent-foreground dark:bg-input/30 dark:border-input dark:hover:bg-input/50"
+	Outline     ButtonVariant = "border border-input bg-card hover:bg-accent hover:text-accent-foreground dark:bg-background/50 dark:border-input dark:hover:bg-input/50"
 	Ghost       ButtonVariant = "hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50"
 	Destructive ButtonVariant = "text-destructive hover:bg-destructive/10 dark:hover:bg-destructive/20"
 )
@@ -16,13 +16,13 @@ const (
 type ButtonSize string
 
 const (
-	Regular ButtonSize = "h-9 px-4 py-2 has-[>svg]:px-3"
-	Small   ButtonSize = "h-8 gap-1.5 px-3 has-[>svg]:px-2.5"
+	Regular ButtonSize = "h-11 sm:h-10 px-4 py-2 has-[>svg]:px-3"
+	Small   ButtonSize = "h-9 gap-1.5 px-3 has-[>svg]:px-2.5"
 	// IconSize is a square button that holds only an icon.
-	IconSize ButtonSize = "size-9"
+	IconSize ButtonSize = "size-10"
 )
 
-const buttonBase = "inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-all outline-none " +
+const buttonBase = "inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-colors outline-none " +
 	"focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 " +
 	"disabled:pointer-events-none not-data-loading:disabled:opacity-50 " +
 	"[&.htmx-request]:pointer-events-none not-data-loading:[&.htmx-request]:opacity-60 [.htmx-request_&]:pointer-events-none not-data-loading:[.htmx-request_&]:opacity-60"
@@ -33,8 +33,8 @@ func Button(variant ButtonVariant, size ButtonSize) string {
 }
 
 const (
-	inputBase = "h-9 min-w-0 rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs transition-[color,box-shadow] outline-none md:text-sm " +
-		"placeholder:text-muted-foreground dark:bg-input/30 " +
+	inputBase = "h-11 sm:h-10 min-w-0 rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs transition-[color,box-shadow] outline-none md:text-sm " +
+		"placeholder:text-muted-foreground dark:bg-background/50 " +
 		"focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 " +
 		"aria-invalid:border-destructive aria-invalid:ring-destructive/20"
 
@@ -54,9 +54,9 @@ const (
 	Link = "font-medium underline underline-offset-4 hover:text-primary"
 
 	Table     = "w-full caption-bottom text-sm"
-	TableHead = "h-10 px-4 text-left align-middle font-medium whitespace-nowrap text-muted-foreground"
+	TableHead = "h-11 px-4 bg-muted/60 text-left align-middle font-medium whitespace-nowrap text-muted-foreground"
 	TableRow  = "border-b transition-colors last:border-0 hover:bg-muted/50"
-	TableCell = "px-4 py-3 align-middle"
+	TableCell = "px-4 py-3.5 align-middle"
 )
 
 type BadgeVariant string
@@ -69,5 +69,5 @@ const (
 )
 
 func Badge(variant BadgeVariant) string {
-	return "inline-flex w-fit shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium whitespace-nowrap " + string(variant)
+	return "inline-flex w-fit shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-xs font-semibold whitespace-nowrap " + string(variant)
 }

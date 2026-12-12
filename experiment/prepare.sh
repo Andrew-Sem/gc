@@ -19,6 +19,6 @@ git -C "$repo" archive --format=tar "$source" $(git -C "$repo" show "$source:$fi
 echo "$source" > "$run/source-commit"
 git -C "$repo" show "$source:$prompt" > "$run/prompt.md"
 echo "$arm" > "$run/arm"
-(cd "$run/workspace" && find . -type f ! -path './.git/*' -print0 | sort -z | xargs -0 shasum -a 256) > "$run/protected.sha256"
+(cd "$run/workspace" && find . -type f ! -path './.git/*' ! -path './ui/static/app.css' -print0 | sort -z | xargs -0 shasum -a 256) > "$run/protected.sha256"
 (cd "$run/workspace" && git init -q && git add -A && git -c user.name=experiment -c user.email=experiment@localhost commit -qm "starter")
 echo "prepared $run from $(cat "$run/source-commit")"

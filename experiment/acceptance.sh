@@ -1,27 +1,44 @@
 #!/usr/bin/env bash
-# Usage: experiment/acceptance.sh <run-dir>
-# Runs the hidden executable specifications against a copy of the attempt: copies the workspace
-# to <run-dir>/acceptance, overlays the full retained set of the source commit, runs the specs,
-# and writes <run-dir>/acceptance.txt.
-set -uo pipefail
+# Usage: experiment/acceptance.sh <run-dir> [--current-specs]
+# Grade only the submitted implementation. Keep the original and the follow-up probes separate.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
 repo=$(git rev-parse --show-toplevel)
-run=$(cd "$1" && pwd)
-source=$(cat "$run/source-commit")
-acc=$run/acceptance
+run=$(cd "${1:?missing run directory}" && pwd)
+source=$(git -C "$repo" rev-parse --verify "$(cat "$run/source-commit")^{commit}")
+case ${2:-} in
+  '') name=acceptance ;;
+  --current-specs) name=probes ;;
+  *) echo "unknown option: $2" >&2; exit 2 ;;
+esac
+acc=$run/$name
+log=$acc.log
+files=$(git -C "$repo" show "$source:experiment/retained.txt")
+[ -d "$run/workspace" ] || exit 2
 rm -rf "$acc"
-cp -R "$run/workspace" "$acc"
-git -C "$repo" archive --format=tar "$source" $(git -C "$repo" show "$source:experiment/retained.txt") | tar -x -C "$acc"
-(cd "$acc" && go tool templ generate >/dev/null 2>&1; go test -count=1 -v ./specs/ > "$run/acceptance.log" 2>&1)
-{
-  if grep -qE '\[build failed\]|\[setup failed\]' "$run/acceptance.log"; then
-    echo "build: FAILED"
-    grep -E '^\S+\.go:[0-9]+' "$run/acceptance.log" | head -5
-  else
-    echo "build: ok"
-  fi
-  pass=$(grep -cE '^\s+--- PASS' "$run/acceptance.log")
-  fail=$(grep -cE '^\s+--- FAIL' "$run/acceptance.log")
-  echo "scenarios: $pass passed, $fail failed"
-  grep -E 'feature.go:[0-9]+: (failing|uncovered):' "$run/acceptance.log" | sed 's/^ *feature.go:[0-9]*: //'
-} > "$run/acceptance.txt"
-cat "$run/acceptance.txt"
+mkdir -p "$acc/cmd"
+if [ -d "$run/retained" ]; then
+  # Series started between commits can freeze the full input set outside the build workspace.
+  for file in $files; do cp -R "$run/retained/$file" "$acc/"; done
+else
+  git -C "$repo" archive "$source" $files | tar -x -C "$acc"
+fi
+if [ "$name" = probes ]; then
+  rm -rf "$acc/specs" "$acc/ui"
+  cp -R "$repo/specs" "$repo/ui" "$acc/"
+fi
+for part in internal cmd/gc; do
+  if [ -d "$run/workspace/$part" ]; then cp -R "$run/workspace/$part" "$acc/$part"; fi
+done
+cd "$acc"
+status=0
+if ! go tool templ generate > "$log" 2>&1 || ! go build -o "$acc/gc" ./cmd/gc >> "$log" 2>&1; then
+  { echo 'build: FAILED'; head -10 "$log"; } > "$acc.txt"
+  status=1
+else
+  go test -count=1 -timeout="${GC_SPEC_TIMEOUT:-3m}" -json ./specs/ 2>> "$log" |
+    python3 -I "$here/results.py" "$log" > "$acc.txt" || status=$?
+fi
+if [ "$status" -ne 0 ]; then echo 'acceptance: FAILED (see log)' >> "$acc.txt"; fi
+cat "$acc.txt"
+exit "$status"

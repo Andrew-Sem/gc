@@ -32,20 +32,21 @@ templ Page(title string, current Section) {
 		</head>
 		if sidebarShown(ctx) {
 			<body class="min-h-screen md:flex">
-				<aside class="sticky top-0 z-10 border-b bg-background/80 backdrop-blur md:h-screen md:w-60 md:shrink-0 md:border-r md:border-b-0 md:bg-card">
-					<div class="flex h-14 items-center gap-4 px-4 md:h-full md:flex-col md:items-stretch md:gap-6 md:px-3 md:py-4">
-						@logo("/repositories", "md:px-2")
-						<nav aria-label="Main" class="-mx-1 flex min-w-0 flex-1 items-center gap-1 overflow-x-auto text-sm md:mx-0 md:flex-col md:items-stretch md:overflow-visible">
+				<a href="#content" class="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:bg-card focus:px-4 focus:py-2 focus:shadow-md">Skip to content</a>
+				<aside class="sticky top-0 z-20 border-b bg-card md:h-dvh md:w-56 md:shrink-0 md:border-r md:border-b-0 lg:w-60">
+					<div class="grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-1 px-3 pt-2 pb-2 md:flex md:h-full md:flex-col md:items-stretch md:gap-6 md:py-5">
+						@logo("/repositories", "px-1 md:px-2")
+						<nav aria-label="Main" class="col-span-2 row-start-2 flex items-center justify-between gap-1 text-[13px] sm:text-sm md:min-h-0 md:flex-1 md:flex-col md:items-stretch md:justify-start md:overflow-y-auto md:p-1">
 							for _, item := range workSections {
 								@navLink(item, current)
 							}
 						</nav>
-						<div class="md:-mx-3 md:border-t md:px-3 md:pt-3">
+						<div class="col-start-2 row-start-1 md:-mx-3 md:border-t md:px-3 md:pt-4">
 							@settingsDialog(account(ctx))
 						</div>
 					</div>
 				</aside>
-				<main class="mx-auto flex w-full max-w-5xl min-w-0 flex-col gap-6 px-4 py-8 md:px-8">
+				<main id="content" tabindex="-1" class="mx-auto flex w-full max-w-6xl min-w-0 flex-col gap-6 px-4 py-6 outline-none sm:px-6 sm:py-8 lg:px-10 lg:py-10">
 					{ children... }
 				</main>
 			</body>
@@ -69,18 +70,22 @@ templ settingsDialog(login string) {
 		<ui-dialog-trigger>
 			<button
 				id="account"
+				type="button"
+				aria-label={ "Settings for " + login }
+				title="Settings"
 				hx-get="/settings"
 				hx-target="#settings-body"
 				hx-swap="innerHTML"
-				class="flex w-full min-w-0 shrink-0 cursor-pointer items-center gap-3 rounded-md p-1 text-sm font-medium transition-colors hover:bg-accent md:px-2 md:py-1.5"
+				class="flex w-full min-w-0 shrink-0 cursor-pointer items-center gap-2.5 rounded-lg p-1.5 text-sm font-medium transition-colors hover:bg-accent md:p-2"
 			>
 				@Avatar(login, "size-8 text-sm")
-				<span class="hidden truncate md:inline">{ login }</span>
+				<span class="hidden min-w-0 flex-1 truncate text-left md:inline">{ login }</span>
+				@Icon(IconSettings, "size-4 text-muted-foreground")
 			</button>
 		</ui-dialog-trigger>
 		<ui-dialog-backdrop hidden class="fixed inset-0 bg-black/60 transition-opacity duration-150 data-[ending-style]:opacity-0 data-[starting-style]:opacity-0"></ui-dialog-backdrop>
 		<ui-dialog-content hidden initial-focus="content" class="fixed inset-0 outline-none m-auto flex h-fit max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-2xl flex-col overflow-hidden rounded-2xl border bg-card text-card-foreground shadow-xl transition-[opacity,scale] duration-150 data-[ending-style]:scale-[0.98] data-[ending-style]:opacity-0 data-[starting-style]:scale-[0.98] data-[starting-style]:opacity-0">
-			<div class="flex items-center justify-between gap-4 px-6 pt-6 md:px-8 md:pt-8">
+			<div class="flex items-center justify-between gap-4 border-b px-5 py-3 sm:px-7 sm:py-4">
 				<ui-dialog-title class="text-xl font-semibold tracking-tight">Settings</ui-dialog-title>
 				<ui-dialog-close>
 					<button aria-label="Close" class={ Button(Ghost, IconSize) + " -mr-2" }>
@@ -88,9 +93,10 @@ templ settingsDialog(login string) {
 					</button>
 				</ui-dialog-close>
 			</div>
-			<div id="settings-body" class="overflow-y-auto px-6 pt-6 pb-6 md:px-8 md:pb-8">
-				<div class="flex justify-center py-12 text-muted-foreground">
-					@Icon(IconSpinner, "size-5 animate-spin")
+			<div id="settings-body" class="min-h-0 overflow-y-auto overscroll-contain p-5 sm:p-7">
+				<div aria-live="polite" class="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
+					@Icon(IconSpinner, "size-4 animate-spin")
+					Loading settings…
 				</div>
 			</div>
 		</ui-dialog-content>
@@ -104,14 +110,14 @@ templ Avatar(login, class string) {
 
 templ logo(home, class string) {
 	<a href={ templ.SafeURL(home) } aria-label="Garbage Collector" title="Garbage Collector" class={ "flex shrink-0 items-center gap-2 font-semibold tracking-tight " + class }>
-		<span class="grid size-7 place-items-center rounded-md bg-primary text-primary-foreground">
-			@Icon(IconLogo, "size-4")
+		<span class="grid size-8 place-items-center rounded-lg bg-primary text-primary-foreground">
+			@Icon(IconLogo, "size-5")
 		</span>
-		GC
+		Garbage Collector
 	</a>
 }
 
-const navLinkClass = "inline-flex shrink-0 items-center gap-2 rounded-md px-3 py-1.5 font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground aria-[current=page]:bg-secondary aria-[current=page]:text-foreground md:px-2"
+const navLinkClass = "inline-flex min-h-10 flex-auto items-center justify-center gap-2 rounded-lg px-1.5 font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground aria-[current=page]:bg-accent aria-[current=page]:text-accent-foreground sm:px-3 md:flex-none md:justify-start md:gap-3"
 
 templ navLink(item sectionLink, current Section) {
 	<a
@@ -121,7 +127,7 @@ templ navLink(item sectionLink, current Section) {
 		}
 		class={ navLinkClass }
 	>
-		@Icon(item.icon, "size-4 opacity-70")
+		@Icon(item.icon, "hidden size-4 min-[440px]:block")
 		{ item.label }
 	</a>
 }
@@ -129,9 +135,9 @@ templ navLink(item sectionLink, current Section) {
 // Heading is the page title with an optional one-line description under it.
 templ Heading(title, description string) {
 	<div class="flex flex-col gap-1">
-		<h1 class="text-2xl font-semibold tracking-tight">{ title }</h1>
+		<h1 class="text-2xl font-semibold tracking-tight wrap-anywhere sm:text-[1.75rem] sm:leading-9">{ title }</h1>
 		if description != "" {
-			<p class="text-sm text-muted-foreground">{ description }</p>
+			<p class="text-sm leading-relaxed wrap-anywhere text-muted-foreground">{ description }</p>
 		}
 	</div>
 }

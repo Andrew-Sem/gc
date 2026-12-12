@@ -42,35 +42,77 @@ type OpenPull struct {
 	Reason     string
 }
 
+type pullStatus struct {
+	head     string
+	decision contract.Fact
+	observed *contract.RequiredChecksObserved
+	attempts map[int64]contract.CheckRun
+}
+
 func OpenPulls(facts []contract.Fact) []OpenPull {
-	type key struct {
-		repository string
-		number     int
-	}
-	decisions := map[key]contract.Fact{}
-	var order []key
-	for _, f := range facts {
-		switch f := f.(type) {
+	connected := map[string]bool{}
+	merging := map[string]bool{}
+	var order []pullKey
+	open := map[pullKey]*pullStatus{}
+	for _, fact := range facts {
+		switch f := fact.(type) {
+		case contract.RepositoryConnected:
+			connected[f.FullName] = true
+		case contract.RepositoryDisconnected:
+			delete(connected, f.FullName)
+		case contract.RepositorySettingsChanged:
+			merging[f.Repository] = f.Merge
 		case contract.PrCreated:
-			order = append(order, key{f.Repository, f.Number})
+			key := pullKey{f.Repository, f.Number}
+			order = append(order, key)
+			open[key] = &pullStatus{}
+		case contract.PrStateChanged:
+			key := pullKey{f.Repository, f.Number}
+			if _, ours := open[key]; ours {
+				if f.Open {
+					open[key] = &pullStatus{head: f.HeadSHA}
+				} else {
+					open[key] = nil
+				}
+			}
+		}
+	}
+	for _, fact := range facts {
+		switch f := fact.(type) {
 		case contract.MergeApproved:
-			decisions[key{f.Repository, f.Number}] = f
+			if p := open[pullKey{f.Repository, f.Number}]; p != nil {
+				p.decision = fact
+			}
 		case contract.MergeDeclined:
-			decisions[key{f.Repository, f.Number}] = f
+			if p := open[pullKey{f.Repository, f.Number}]; p != nil {
+				p.decision = fact
+			}
 		case contract.MergeFailed:
-			decisions[key{f.Repository, f.Number}] = f
+			if p := open[pullKey{f.Repository, f.Number}]; p != nil {
+				p.decision = fact
+			}
+		case contract.RequiredChecksObserved:
+			if p := open[pullKey{f.Repository, f.Number}]; p != nil && p.head == f.HeadSHA {
+				p.observed = &f
+			}
+		case contract.CheckRunStateChanged:
+			if p := open[pullKey{f.Repository, f.Number}]; p != nil {
+				if p.attempts == nil {
+					p.attempts = map[int64]contract.CheckRun{}
+				}
+				p.attempts[f.CheckRun.ID] = f.CheckRun
+			}
 		}
 	}
 	var pulls []OpenPull
-	seen := map[key]bool{}
-	for i := len(order) - 1; i >= 0; i-- {
-		k := order[i]
-		if seen[k] || !IsConnected(facts, k.repository) || !slices.Contains(OpenPRs(facts, k.repository), k.number) {
+	for _, k := range slices.Backward(order) {
+		p := open[k]
+		if p == nil || !connected[k.repository] {
 			continue
 		}
-		seen[k] = true
-		pull := OpenPull{Repository: k.repository, Number: k.number, Checks: ChecksVerdict(facts, k.repository, k.number), Decision: "no sweep yet"}
-		switch decision := decisions[k].(type) {
+		delete(open, k)
+		pull := OpenPull{Repository: k.repository, Number: k.number, Checks: p.checksVerdict(), Decision: "no sweep yet"}
+		switch decision := p.decision.(type) {
 		case contract.MergeApproved:
 			pull.Decision = "merging"
 		case contract.MergeDeclined:
@@ -78,7 +120,7 @@ func OpenPulls(facts []contract.Fact) []OpenPull {
 		case contract.MergeFailed:
 			pull.Decision, pull.Reason = "merge failed", decision.Reason
 		}
-		if !RepositorySettings(facts, k.repository).Merge {
+		if !merging[k.repository] {
 			pull.Decision, pull.Reason = "merging is off", ""
 		}
 		pulls = append(pulls, pull)
@@ -88,27 +130,9 @@ func OpenPulls(facts []contract.Fact) []OpenPull {
 
 var passingConclusions = []string{"success", "neutral", "skipped"}
 
-func ChecksVerdict(facts []contract.Fact, repository string, number int) string {
-	head := ""
-	var observed *contract.RequiredChecksObserved
-	attempts := map[int64]contract.CheckRun{}
-	for _, f := range facts {
-		switch f := f.(type) {
-		case contract.PrStateChanged:
-			if f.Repository == repository && f.Number == number {
-				head = f.HeadSHA
-			}
-		case contract.RequiredChecksObserved:
-			if f.Repository == repository && f.Number == number {
-				observed = &f
-			}
-		case contract.CheckRunStateChanged:
-			if f.Repository == repository && f.Number == number {
-				attempts[f.CheckRun.ID] = f.CheckRun
-			}
-		}
-	}
-	if head == "" || observed == nil || observed.HeadSHA != head {
+func (p *pullStatus) checksVerdict() string {
+	observed := p.observed
+	if p.head == "" || observed == nil {
 		return "unknown"
 	}
 	if len(observed.Required) == 0 {
@@ -117,8 +141,8 @@ func ChecksVerdict(facts []contract.Fact, repository string, number int) string 
 	var failed, pending []string
 	for _, required := range observed.Required {
 		var counted *contract.CheckRun
-		for _, run := range attempts {
-			if run.HeadSHA != head || run.Name != required.Name || (required.AppID != 0 && run.AppID != required.AppID) {
+		for _, run := range p.attempts {
+			if run.HeadSHA != p.head || run.Name != required.Name || (required.AppID != 0 && run.AppID != required.AppID) {
 				continue
 			}
 			if counted == nil || run.StartedAt.After(counted.StartedAt) || (run.StartedAt.Equal(counted.StartedAt) && run.ID > counted.ID) {

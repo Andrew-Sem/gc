@@ -31,17 +31,33 @@ func (r Run) Duration(now time.Time) time.Duration {
 }
 
 func NextRunNumber(facts []contract.Fact) int {
-	return len(Runs(facts)) + 1
+	for _, fact := range slices.Backward(facts) {
+		if start, ok := fact.(contract.AgentRunStarted); ok {
+			return start.Run + 1
+		}
+	}
+	return 1
 }
 
 func Runs(facts []contract.Fact) []Run {
-	var runs []Run
+	count := 0
+	for _, fact := range facts {
+		if _, ok := fact.(contract.AgentRunStarted); ok {
+			count++
+		}
+	}
+	if count == 0 {
+		return nil
+	}
+	runs := make([]Run, 0, count)
+	started := make(map[int]int, count)
 	for _, f := range facts {
 		switch f := f.(type) {
 		case contract.AgentRunStarted:
+			started[f.Run] = len(runs)
 			runs = append(runs, Run{Number: f.Run, Repository: f.Repository, Started: f.At})
 		case contract.AgentRunFinished:
-			if i := slices.IndexFunc(runs, func(r Run) bool { return r.Number == f.Run }); i >= 0 {
+			if i, ok := started[f.Run]; ok {
 				runs[i].Outcome, runs[i].PR, runs[i].Explanation, runs[i].Reason, runs[i].Tokens, runs[i].Ended = f.Outcome, f.Number, f.Explanation, f.Reason, f.Tokens, f.At
 			}
 		}

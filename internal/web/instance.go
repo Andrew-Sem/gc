@@ -13,10 +13,20 @@ import (
 // instanceForm is what the settings panel shows: what setup saved, the OpenAI Base URL in the
 // form, and how the latest save went.
 type instanceForm struct {
-	setup   setupForm
-	baseURL string
-	saved   bool
-	problem string
+	setup          setupForm
+	baseURL        string
+	saved          bool
+	problem        string
+	baseURLProblem string
+	keyProblem     string
+	retryKey       bool
+}
+
+func (form instanceForm) keyHint() string {
+	if form.retryKey {
+		return "Re-enter the new key to replace the saved key."
+	}
+	return "Leave blank to keep the saved key."
 }
 
 func (s *server) newInstanceForm(r *http.Request) instanceForm {
@@ -39,16 +49,22 @@ func (s *server) instancePage(w http.ResponseWriter, r *http.Request) {
 func (s *server) saveInstanceSettings(w http.ResponseWriter, r *http.Request) {
 	form := s.newInstanceForm(r)
 	form.baseURL = r.FormValue("openai_base_url")
+	key := strings.TrimSpace(r.FormValue("openai_api_key"))
 	baseURL, valid := domain.NormalizeBaseURL(form.baseURL)
 	if !valid {
-		form.problem = "Enter an absolute http or https URL without credentials, query, or fragment"
+		form.retryKey = key != ""
+		form.baseURLProblem = "Enter an absolute http or https URL without credentials, query, or fragment"
 		s.renderSettingsPanel(w, r, http.StatusUnprocessableEntity, form)
 		return
 	}
-	key := strings.TrimSpace(r.FormValue("openai_api_key"))
 	if key != "" {
 		if problem, status := s.checkOpenAIKey(r.Context(), key, baseURL); problem != "" {
-			form.problem = problem
+			form.retryKey = true
+			if status == http.StatusUnprocessableEntity {
+				form.keyProblem = problem
+			} else {
+				form.problem = problem
+			}
 			s.renderSettingsPanel(w, r, status, form)
 			return
 		}

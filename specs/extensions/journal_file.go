@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -95,6 +97,11 @@ func (l *Launch) GivenJournal(facts ...contract.Fact) *Launch {
 func (l *Launch) GivenJournalRow(kind, data string) *Launch {
 	l.rows = append(l.rows, journalRow{kind: kind, data: data})
 	return l
+}
+
+func (l *Launch) GivenRelativeJournalPath(name string) *Launch {
+	l.path = filepath.Join(l.dir, name)
+	return l.GivenEnv("GC_DB", name)
 }
 
 func (l *Launch) GivenJournalFileContents(contents string) *Launch {
@@ -316,26 +323,47 @@ func (l *Launch) removeJournalFile() {
 const OtherGCRepository = "acme/other"
 
 type process struct {
-	cmd    *exec.Cmd
-	addr   string
-	output lockedBuffer
-	exited chan error
-	done   bool
+	cmd     *exec.Cmd
+	addr    string
+	output  lockedBuffer
+	exited  chan struct{}
+	exitErr error
+	done    bool
 }
 
-func (l *Launch) start(extraEnv ...string) (*process, error) {
-	p := &process{cmd: exec.Command(l.binary), exited: make(chan error, 1)}
-	p.cmd.Env = append(append(l.environ(), extraEnv...), runAsGC+"=1")
+// A concurrent fork can hold a copy of the listener until exec, even after Close.
+var launchMu sync.Mutex
+
+func (l *Launch) start(reserved net.Listener) (*process, error) {
+	p := &process{cmd: exec.Command(l.binary), addr: reserved.Addr().String(), exited: make(chan struct{})}
+	if path := l.env["GC_DB"]; path != "" && !filepath.IsAbs(path) {
+		p.cmd.Dir = l.dir
+	}
+	p.cmd.Env = append(l.environ(p.addr), runAsGC+"=1")
 	p.cmd.Stdout = &p.output
 	p.cmd.Stderr = &p.output
+	launchMu.Lock()
+	defer launchMu.Unlock()
+	if reserved != l.reserved || !l.taken {
+		reserved.Close()
+	}
 	if err := p.cmd.Start(); err != nil {
 		return nil, err
 	}
 	go func() {
-		p.exited <- p.cmd.Wait()
+		p.exitErr = p.cmd.Wait()
 		close(p.exited)
 	}()
 	return p, nil
+}
+
+func (p *process) running() bool {
+	select {
+	case <-p.exited:
+		return false
+	default:
+		return true
+	}
 }
 
 func (p *process) stop() {
@@ -359,16 +387,16 @@ func (p *process) kill() {
 }
 
 func (l *Launch) startEarlier(earlier earlierStart) spec.Problem {
-	p, err := l.start()
+	p, err := l.start(reserveAddress())
 	if err != nil {
 		return launchProblem(fmt.Sprintf("cannot start the earlier gc: %v", err))
 	}
-	if ready, _ := waitServing(l.addr, p.exited); !ready {
+	if ready, _ := p.waitServing(http.DefaultClient); !ready {
 		p.stop()
 		return launchProblem(fmt.Sprintf("the earlier gc did not start: %s", p.output.String()))
 	}
 	for _, request := range earlier.requests {
-		if _, err := l.do(l.addr, request); err != nil {
+		if _, err := l.do(p.addr, request); err != nil {
 			p.stop()
 			return launchProblem(fmt.Sprintf("cannot send the earlier request: %v", err))
 		}
@@ -396,16 +424,14 @@ func (l *Launch) do(addr string, r spec.Request) (int, error) {
 }
 
 func (l *Launch) startOther() (*process, spec.Problem) {
-	addr := freeAddress()
-	other, err := l.start("GC_ADDR=" + addr)
+	other, err := l.start(reserveAddress())
 	if err != nil {
 		return nil, launchProblem(fmt.Sprintf("cannot start the other gc: %v", err))
 	}
-	if ready, _ := waitServing(addr, other.exited); !ready {
+	if ready, _ := other.waitServing(http.DefaultClient); !ready {
 		other.stop()
 		return nil, launchProblem(fmt.Sprintf("the other gc did not start: %s", other.output.String()))
 	}
-	other.addr = addr
 	return other, nil
 }
 
@@ -421,8 +447,8 @@ func (l *Launch) otherStillWorks(other *process) []spec.Problem {
 	return nil
 }
 
-func (l *Launch) breakWrites(exited <-chan error) []spec.Problem {
-	if ready, _ := waitServing(l.addr, exited); !ready {
+func (l *Launch) breakWrites(p *process) []spec.Problem {
+	if ready, _ := p.waitServing(http.DefaultClient); !ready {
 		return []spec.Problem{launchProblem("gc did not start")}
 	}
 	breakJournal := l.breakJournal
@@ -506,7 +532,8 @@ func (l *Launch) journalFileProblems() []spec.Problem {
 }
 
 func (l *Launch) rowCountProblems() []spec.Problem {
-	db, err := sql.Open("sqlite", l.path)
+	file := url.URL{Scheme: "file", Path: l.path, RawQuery: "mode=ro"}
+	db, err := sql.Open("sqlite", file.String())
 	if err != nil {
 		return []spec.Problem{launchProblem(fmt.Sprintf("cannot open the journal file: %v", err))}
 	}
@@ -535,14 +562,20 @@ func (l *Launch) journalProblems() []spec.Problem {
 
 // lockedBuffer is the output of a running gc, read while gc still writes it.
 type lockedBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
+	mu      sync.Mutex
+	buf     bytes.Buffer
+	changed chan struct{}
 }
 
 func (b *lockedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.buf.Write(p)
+	n, err := b.buf.Write(p)
+	if b.changed != nil {
+		close(b.changed)
+		b.changed = nil
+	}
+	return n, err
 }
 
 func (b *lockedBuffer) String() string {

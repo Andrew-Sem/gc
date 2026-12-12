@@ -2,7 +2,7 @@ package ui
 
 // Card is a bordered block of the page. A title and description are optional.
 templ Card(title, description string) {
-	<div class="flex flex-col gap-4 rounded-xl border bg-card p-6 text-card-foreground shadow-xs">
+	<div class="flex flex-col gap-4 rounded-xl border bg-card p-4 text-card-foreground sm:p-6 shadow-xs">
 		if title != "" || description != "" {
 			<div class="flex flex-col gap-1">
 				if title != "" {
@@ -90,7 +90,7 @@ templ SettingRow(label, hint, id string) {
 
 // Saved says the form just above it saved, next to its button.
 templ Saved() {
-	<span role="status" class="flex items-center gap-1.5 text-sm text-success">
+	<span role="status" data-saved class="flex items-center gap-1.5 text-sm text-success">
 		@Icon(IconCheck, "size-4")
 		Saved
 	</span>

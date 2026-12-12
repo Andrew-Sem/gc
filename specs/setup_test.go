@@ -39,6 +39,20 @@ func TestSetup(t *testing.T) {
 	saveKey := func(key string) spec.Request {
 		return spec.Post("/setup/openai").WithForm("openai_api_key", key)
 	}
+	expectFieldError := func(s *extensions.Scenario, name, hint string) {
+		description := strings.TrimSpace("form-error " + hint)
+		s.ExpectElement(setupAlert+` #form-error`).
+			ExpectElement(`input[name="`+name+`"][autofocus][aria-invalid="true"][aria-describedby="`+description+`"]`).
+			ExpectElementCount(`input[aria-invalid="true"]`, 1).
+			ExpectElementCount(`input[autofocus]`, 1)
+		if hint != "" {
+			s.ExpectElement("#" + hint)
+		}
+	}
+	expectOpenStep := func(s *extensions.Scenario, step string) {
+		s.ExpectElement(`#setup-progress > [data-progress="`+step+`"][aria-current="step"]`).
+			ExpectElementCount(`#setup-progress [aria-current]`, 1)
+	}
 
 	// SETUP-1.1. The setup code
 
@@ -111,16 +125,17 @@ func TestSetup(t *testing.T) {
 
 	f.Run("the setup page before the login is saved", func(s *extensions.Scenario) {
 		s.GivenFirstStart().
-			Covers("SETUP-1.2.1").
+			Covers("SETUP-1.2.1", "SETUP-1.2.11").
 			When(extensions.Anonymously(spec.Get("/setup"))).
 			Then("it asks for the code alone").
 			ExpectStatus(http.StatusOK).
 			ExpectFacts().
 			ExpectText(`h1`, "Setup").
-			ExpectElement(codeForm+` input[name="code"]`).
+			ExpectElement(codeForm+` input[name="code"][autofocus][autocomplete="one-time-code"][inputmode="text"][aria-describedby="setup-code-hint"]`).
+			ExpectText(`#setup-code-hint`, "Find the 8-character code in the startup logs for gc. Enter or paste it to continue automatically.").
 			ExpectElement(codeForm+` ui-otp-input[name="code"][max-length="8"]`).
 			ExpectElementCount(codeForm+` ui-otp-input-slot`, 8).
-			ExpectText(codeForm+` button`, "Continue").
+			ExpectText(codeForm+` ui-button button[type="submit"]`, "Continue").
 			ExpectNoElement(`input[name="user"], input[name="password"]`).
 			ExpectNoElement(`[data-step="github"], [data-step="openai"]`)
 	})
@@ -134,6 +149,14 @@ func TestSetup(t *testing.T) {
 			ExpectHeader("Location", "/setup").
 			ExpectFacts(contract.LoginSaved{At: at}).
 			Expect(s.LoginSaved("operator", "correct horse battery"))
+	})
+
+	f.RunOverlap("two overlapping login saves", func(s *extensions.Overlap) {
+		s.Covers("SETUP-1.2.10").
+			WhenFirstLoginsOverlap(login(extensions.SetupCode(), "first", "first password"), login(extensions.SetupCode(), "other", "second password")).
+			Then("only the first completed save sets the login and starts a session").
+			ExpectOnlyOneLoginAndSession().
+			ExpectOneFact(contract.LoginSaved{})
 	})
 
 	f.Run("the saved login signs the operator in", func(s *extensions.Scenario) {
@@ -173,7 +196,7 @@ func TestSetup(t *testing.T) {
 	} {
 		f.Run("refuse a login with "+tt.name, func(s *extensions.Scenario) {
 			s.GivenFirstStart().
-				Covers("SETUP-1.2.4").
+				Covers("SETUP-1.2.4", "SETUP-1.2.12").
 				When(extensions.Anonymously(login(tt.code, "operator", "correct horse battery"))).
 				Then("nothing is saved, and the operator is back at an empty code").
 				ExpectStatus(http.StatusForbidden).
@@ -183,16 +206,17 @@ func TestSetup(t *testing.T) {
 				ExpectElement(codeForm).
 				ExpectNoElement(codeForm + ` input[name="code"][value]`).
 				ExpectNoElement(`input[name="user"], input[name="password"]`)
+			expectFieldError(s, "code", "setup-code-hint")
 		})
 	}
 
-	for _, tt := range []struct{ name, user, password string }{
-		{"an empty user", "  ", "correct horse battery"},
-		{"a password of 11 characters", "operator", "short-pass1"},
+	for _, tt := range []struct{ name, user, password, field, hint string }{
+		{"an empty user", "  ", "correct horse battery", "user", ""},
+		{"a password of 11 characters", "operator", "short-pass1", "password", "password-hint"},
 	} {
 		f.Run("refuse a login with "+tt.name, func(s *extensions.Scenario) {
 			s.GivenFirstStart().
-				Covers("SETUP-1.2.5").
+				Covers("SETUP-1.2.5", "SETUP-1.2.14").
 				When(extensions.Anonymously(login(extensions.SetupCode(), tt.user, tt.password))).
 				Then("nothing is saved, and the code stays accepted").
 				ExpectStatus(http.StatusUnprocessableEntity).
@@ -203,6 +227,7 @@ func TestSetup(t *testing.T) {
 				ExpectElement(loginForm + ` input[type="hidden"][name="code"][value="` + extensions.SetupCode() + `"]`).
 				ExpectElement(loginForm + ` input[name="user"][value="` + strings.TrimSpace(tt.user) + `"]`).
 				ExpectNoElement(loginForm + ` input[name="password"][value]`)
+			expectFieldError(s, tt.field, tt.hint)
 		})
 	}
 
@@ -218,7 +243,7 @@ func TestSetup(t *testing.T) {
 
 	f.Run("a right code unlocks the login fields", func(s *extensions.Scenario) {
 		s.GivenFirstStart().
-			Covers("SETUP-1.2.8", "SETUP-1.2.3").
+			Covers("SETUP-1.2.8", "SETUP-1.2.3", "SETUP-1.2.13").
 			When(extensions.Anonymously(checkCode(strings.ToLower(extensions.SetupCode())))).
 			Then("the code is shown accepted and locked, the login fields follow, and nothing is saved").
 			ExpectStatus(http.StatusOK).
@@ -228,9 +253,13 @@ func TestSetup(t *testing.T) {
 			ExpectText(`#setup-code-accepted [data-accepted]`, "Code accepted").
 			ExpectNoElement(codeForm).
 			ExpectElement(loginForm+` input[type="hidden"][name="code"][value="`+extensions.SetupCode()+`"]`).
-			ExpectElement(loginForm+` input[name="user"]`).
-			ExpectElement(loginForm+` input[name="password"][type="password"]`).
-			ExpectText(loginForm+` button`, "Save login")
+			ExpectText(loginForm+` p`, "Create the login you’ll use to manage gc.").
+			ExpectText(loginForm+` label[for="user"]`, "User").
+			ExpectElement(loginForm+` ui-input input#user[name="user"][required][autofocus][autocomplete="username"][autocapitalize="none"][spellcheck="false"]`).
+			ExpectText(loginForm+` label[for="password"]`, "Password").
+			ExpectElement(loginForm+` ui-password-input input#password[name="password"][type="password"][required][minlength="12"][autocomplete="new-password"][aria-describedby="password-hint"]`).
+			ExpectText(`#password-hint`, "Use at least 12 characters.").
+			ExpectText(loginForm+` ui-button button[type="submit"]`, "Save login")
 	})
 
 	for _, tt := range []struct{ name, code string }{
@@ -239,7 +268,7 @@ func TestSetup(t *testing.T) {
 	} {
 		f.Run("a code check with "+tt.name, func(s *extensions.Scenario) {
 			s.GivenFirstStart().
-				Covers("SETUP-1.2.8", "SETUP-1.2.4").
+				Covers("SETUP-1.2.8", "SETUP-1.2.4", "SETUP-1.2.12").
 				When(extensions.Anonymously(checkCode(tt.code))).
 				Then("the login fields stay locked away").
 				ExpectStatus(http.StatusForbidden).
@@ -247,6 +276,7 @@ func TestSetup(t *testing.T) {
 				ExpectText(setupAlert, "The setup code does not match. Find it in gc's output.").
 				ExpectElement(codeForm).
 				ExpectNoElement(`input[name="user"], #setup-code-accepted`)
+			expectFieldError(s, "code", "setup-code-hint")
 		})
 	}
 
@@ -341,7 +371,7 @@ func TestSetup(t *testing.T) {
 
 	f.Run("the wizard with the app and without the key", func(s *extensions.Scenario) {
 		s.GivenNoOpenAIKey().
-			Covers("SETUP-2.2.1", "SETUP-2.2.2", "SETUP-2.2.3").
+			Covers("SETUP-2.2.1", "SETUP-2.2.2", "SETUP-2.2.3", "SETUP-2.2.6").
 			When(spec.Get("/setup")).
 			Then("only the key step is on screen").
 			ExpectStatus(http.StatusOK).
@@ -353,11 +383,12 @@ func TestSetup(t *testing.T) {
 			ExpectElement(`#setup > [data-step="openai"][data-current] ` + keyForm).
 			ExpectNoElement(appForm).
 			ExpectNoElement(`[data-step="openai"] a[href*="/installations/new"]`)
+		expectOpenStep(s, "openai")
 	})
 
 	f.Run("the wizard on the first start", func(s *extensions.Scenario) {
 		s.GivenFirstStart().
-			Covers("SETUP-2.2.1").
+			Covers("SETUP-2.2.1", "SETUP-2.2.6").
 			When(extensions.Anonymously(spec.Get("/setup"))).
 			Then("the login is the current step, and there is no sidebar to wander off to").
 			ExpectStatus(http.StatusOK).
@@ -366,6 +397,7 @@ func TestSetup(t *testing.T) {
 			ExpectElement(`#setup-progress > [data-progress="login"][data-state="current"]`).
 			ExpectElement(`#setup-progress > [data-progress="github"][data-state="todo"]`).
 			ExpectElement(`#setup-progress > [data-progress="openai"][data-state="todo"]`)
+		expectOpenStep(s, "login")
 	})
 
 	f.Run("the key step leads back to the GitHub step", func(s *extensions.Scenario) {
@@ -380,7 +412,7 @@ func TestSetup(t *testing.T) {
 
 	f.Run("go back to the GitHub step", func(s *extensions.Scenario) {
 		s.GivenNoOpenAIKey().
-			Covers("SETUP-2.2.5").
+			Covers("SETUP-2.2.5", "SETUP-2.2.6").
 			When(spec.Get("/setup?step=github")).
 			Then("the saved app is on screen with a way on, and the progress bar has not moved").
 			ExpectStatus(http.StatusOK).
@@ -392,6 +424,7 @@ func TestSetup(t *testing.T) {
 			ExpectText(`#setup-next[href="/setup"]`, "Next").
 			ExpectNoElement(keyForm).
 			ExpectElement(`#setup-progress > [data-progress="openai"][data-state="current"]`)
+		expectOpenStep(s, "github")
 	})
 
 	for _, tt := range []struct{ name, path string }{
@@ -421,27 +454,33 @@ func TestSetup(t *testing.T) {
 
 	f.Run("a wrong address after going back keeps the GitHub step on screen", func(s *extensions.Scenario) {
 		s.GivenNoOpenAIKey().
-			Covers("SETUP-2.2.5", "SETUP-3.1.4").
+			Covers("SETUP-2.2.5", "SETUP-3.1.4", "SETUP-3.1.10").
 			When(startApp("gc.example.com", "")).
 			Then("the operator fixes the address where they typed it").
 			ExpectStatus(http.StatusUnprocessableEntity).
 			ExpectFacts().
+			ExpectElement(`details[open] ` + appForm).
 			ExpectElement(appForm + ` input[name="public_url"][value="gc.example.com"]`).
 			ExpectNoElement(keyForm)
+		expectFieldError(s, "public_url", "public-url-hint")
 	})
 
 	// SETUP-3.1. Starting the GitHub App
 
 	f.Run("the GitHub step offers the address the browser used", func(s *extensions.Scenario) {
 		s.GivenNoGitHubApp().
-			Covers("SETUP-3.1.1").
+			Covers("SETUP-3.1.1", "SETUP-3.1.7").
 			When(spec.Get("/setup")).
 			Then("the form is filled with an http address").
 			ExpectStatus(http.StatusOK).
 			ExpectFacts().
-			ExpectElement(appForm+` input[name="public_url"][value="http://example.com"]`).
-			ExpectElement(appForm+` input[name="organization"]`).
-			ExpectText(appForm+` button`, "Create GitHub App").
+			ExpectText(appForm+` label[for="public-url"]`, "Public address").
+			ExpectElement(appForm+` input#public-url[name="public_url"][value="http://example.com"][type="url"][required][aria-describedby="public-url-hint"]`).
+			ExpectText(`#public-url-hint`, "Use the address where GitHub can reach gc to deliver webhooks.").
+			ExpectText(appForm+` label[for="organization"]`, "Organization").
+			ExpectElement(appForm+` input#organization[name="organization"][aria-describedby="organization-hint"]`).
+			ExpectText(`#organization-hint`, "Leave empty to create the app on your own account.").
+			ExpectText(appForm+` ui-button button[type="submit"]`, "Create GitHub App").
 			ExpectNoElement(`[data-step="github"] [role="status"]`)
 	})
 
@@ -474,7 +513,7 @@ func TestSetup(t *testing.T) {
 			ExpectFacts().
 			ExpectElement(appForm+` input[name="public_url"][value="http://localhost:8080"]`).
 			ExpectText(`[data-step="github"] [role="status"]`, "GitHub cannot reach a local address, so webhooks will not arrive. Use a tunnel, such as cloudflared or ngrok.").
-			ExpectText(appForm+` button`, "Create GitHub App")
+			ExpectText(appForm+` ui-button button[type="submit"]`, "Create GitHub App")
 	})
 
 	f.Run("the GitHub step on a loopback IP address warns too", func(s *extensions.Scenario) {
@@ -495,7 +534,7 @@ func TestSetup(t *testing.T) {
 
 	f.Run("start the GitHub App on the operator's account", func(s *extensions.Scenario) {
 		s.GivenNoGitHubApp().
-			Covers("SETUP-3.1.3").
+			Covers("SETUP-3.1.3", "SETUP-3.1.11", "SETUP-2.2.6").
 			When(startApp(" HTTPS://GC.Example.com/ ", "")).
 			Then("the page sends the manifest to GitHub, and nothing is saved yet").
 			ExpectStatus(http.StatusOK).
@@ -503,7 +542,9 @@ func TestSetup(t *testing.T) {
 			Expect(s.NothingSaved()).
 			ExpectElement(`form#github-manifest[method="post"][action="`+extensions.FakeGitHubSite+`/settings/apps/new?state=`+extensions.SetupState()+`"]`).
 			ExpectElement(`form#github-manifest input[type="hidden"][name="manifest"][value='`+manifest+`']`).
-			ExpectText(`form#github-manifest button`, "Continue to GitHub").
+			ExpectText(`main h2`, "Review GitHub App access").
+			ExpectText(`main h2 + p`, "On GitHub, choose a name for the app and confirm these permissions and events.").
+			ExpectText(`form#github-manifest ui-button button[type="submit"]`, "Continue to GitHub").
 			ExpectElementCount(`#app-permissions > li`, 5).
 			ExpectText(`#app-permissions > [data-permission="contents"]`, "contents: write To push the branches the agent makes.").
 			ExpectText(`#app-permissions > [data-permission="pull_requests"]`, "pull_requests: write To open pull requests and merge them.").
@@ -515,6 +556,7 @@ func TestSetup(t *testing.T) {
 			ExpectText(`#app-events > [data-event="check_run"]`, "check_run events So gc learns when their checks finish.").
 			ExpectElement(`#setup-progress > [data-progress="github"][data-state="current"]`).
 			ExpectText(`#setup-back[href="/setup?step=github"]`, "Back")
+		expectOpenStep(s, "github")
 	})
 
 	f.Run("start the GitHub App on an organization", func(s *extensions.Scenario) {
@@ -530,7 +572,7 @@ func TestSetup(t *testing.T) {
 	for _, value := range []string{"", "gc.example.com", "ftp://gc.example.com", "https://user:secret@gc.example.com", "https://gc.example.com/?x"} {
 		f.Run("refuse the public address "+quoted(value), func(s *extensions.Scenario) {
 			s.GivenNoGitHubApp().
-				Covers("SETUP-3.1.4").
+				Covers("SETUP-3.1.4", "SETUP-3.1.8").
 				When(startApp(value, "")).
 				Then("nothing goes to GitHub, and the form keeps the value").
 				ExpectStatus(http.StatusUnprocessableEntity).
@@ -538,19 +580,21 @@ func TestSetup(t *testing.T) {
 				ExpectText(setupAlert, "Enter the address where GitHub reaches gc, such as https://gc.example.com").
 				ExpectElement(appForm + ` input[name="public_url"][value="` + value + `"]`).
 				ExpectNoElement(`form#github-manifest`)
+			expectFieldError(s, "public_url", "public-url-hint")
 		})
 	}
 
 	for _, value := range []string{"-acme", "acme-", "acme--corp", "acme corp", strings.Repeat("a", 40)} {
 		f.Run("refuse the organization "+quoted(value), func(s *extensions.Scenario) {
 			s.GivenNoGitHubApp().
-				Covers("SETUP-3.1.5").
+				Covers("SETUP-3.1.5", "SETUP-3.1.9").
 				When(startApp("https://gc.example.com", value)).
 				Then("nothing goes to GitHub").
 				ExpectStatus(http.StatusUnprocessableEntity).
 				ExpectFacts().
 				ExpectText(setupAlert, "Enter the organization as it appears in its GitHub address").
 				ExpectNoElement(`form#github-manifest`)
+			expectFieldError(s, "organization", "organization-hint")
 		})
 	}
 
@@ -720,7 +764,7 @@ func TestSetup(t *testing.T) {
 			ExpectFacts().
 			ExpectElement(`[data-step="openai"][data-done]`).
 			ExpectElement(keyForm+` input[name="openai_api_key"][type="password"]:not([value])`).
-			ExpectText(keyForm+` button`, "Save key").
+			ExpectText(keyForm+` ui-button button[type="submit"]`, "Save key").
 			ExpectBodyContaining("A key is saved").
 			ExpectBodyWithout("spec-openai-key")
 	})
@@ -761,13 +805,14 @@ func TestSetup(t *testing.T) {
 
 	f.Run("save an empty OpenAI key", func(s *extensions.Scenario) {
 		s.GivenNoOpenAIKey().
-			Covers("SETUP-4.1.3").
+			Covers("SETUP-4.1.3", "SETUP-4.1.11").
 			When(saveKey("   ")).
 			Then("nothing is saved").
 			ExpectStatus(http.StatusUnprocessableEntity).
 			ExpectFacts().
 			Expect(s.NothingSaved()).
 			ExpectText(setupAlert, "Enter the OpenAI key")
+		expectFieldError(s, "openai_api_key", "openai-key-hint")
 	})
 
 	f.Run("refuse a key save from another site", func(s *extensions.Scenario) {
@@ -802,7 +847,7 @@ func TestSetup(t *testing.T) {
 
 	f.Run("a key OpenAI does not accept", func(s *extensions.Scenario) {
 		s.GivenNoOpenAIKey().
-			Covers("SETUP-4.1.7").
+			Covers("SETUP-4.1.7", "SETUP-4.1.11").
 			When(saveKey(extensions.RevokedOpenAIKey)).
 			Then("nothing is saved and the operator stays on the OpenAI step").
 			ExpectStatus(http.StatusUnprocessableEntity).
@@ -811,6 +856,7 @@ func TestSetup(t *testing.T) {
 			ExpectText(setupAlert, "OpenAI did not accept this key. Check that you copied all of it.").
 			ExpectElement(keyForm).
 			ExpectBodyWithout(extensions.RevokedOpenAIKey)
+		expectFieldError(s, "openai_api_key", "openai-key-hint")
 	})
 
 	for _, tt := range []struct {
@@ -818,6 +864,9 @@ func TestSetup(t *testing.T) {
 		given func(*extensions.Scenario) *extensions.Scenario
 	}{
 		{"OpenAI out of reach", (*extensions.Scenario).GivenOpenAIUnreachable},
+		{"a protocol switch instead of a model list", func(s *extensions.Scenario) *extensions.Scenario {
+			return s.GivenOpenAIAnswers(http.StatusSwitchingProtocols)
+		}},
 		{"OpenAI failing", func(s *extensions.Scenario) *extensions.Scenario {
 			return s.GivenOpenAIAnswers(http.StatusInternalServerError)
 		}},
@@ -825,16 +874,31 @@ func TestSetup(t *testing.T) {
 	} {
 		f.Run("a key that cannot be checked with "+tt.name, func(s *extensions.Scenario) {
 			tt.given(s.GivenNoOpenAIKey()).
-				Covers("SETUP-4.1.8").
+				Covers("SETUP-4.1.8", "SETUP-4.1.13").
 				When(saveKey("sk-spec-new")).
 				Then("nothing is saved and the operator can try again").
 				ExpectStatus(http.StatusBadGateway).
 				ExpectFacts().
 				Expect(s.NothingSaved()).
 				ExpectText(setupAlert, "Cannot reach OpenAI to check the key. Try again.").
+				ExpectNoElement(keyForm + ` input[aria-invalid="true"]`).
 				ExpectElement(keyForm)
 		})
 	}
+
+	f.Run("a key check that redirects to a sign-in page", func(s *extensions.Scenario) {
+		s.GivenNoOpenAIKey().
+			GivenOpenAIAnswers(http.StatusFound).
+			Covers("SETUP-4.1.8").
+			When(saveKey("sk-spec-new")).
+			Then("the key is not saved and the redirect is not followed").
+			ExpectStatus(http.StatusBadGateway).
+			ExpectFacts().
+			Expect(s.NothingSaved()).
+			Expect(s.OpenAIAsked("GET "+extensions.FakeOpenAIURL+"/models")).
+			ExpectText(setupAlert, "Cannot reach OpenAI to check the key. Try again.").
+			ExpectElement(keyForm)
+	})
 
 	// SETUP-5. Until setup is done
 
@@ -892,13 +956,15 @@ func TestSetup(t *testing.T) {
 		{"/pulls", "Pull requests"},
 	} {
 		f.Run("the sidebar on "+tt.path, func(s *extensions.Scenario) {
-			s.Covers("SETUP-5.1.2").
+			s.Covers("SETUP-5.1.2", "SETUP-5.1.5").
 				When(spec.Get(tt.path)).
 				Then("every section is a link, and the current one is marked").
 				ExpectStatus(http.StatusOK).
 				ExpectFacts().
 				ExpectText(`aside nav a[aria-current="page"]`, tt.label).
 				ExpectElementCount(`aside nav a`, 3).
+				ExpectText(`body > a[href="#content"]:first-child`, "Skip to content").
+				ExpectElement(`main#content[tabindex="-1"]`).
 				ExpectElement(`aside #account`).
 				ExpectElementCount(`aside nav a[aria-current]`, 1)
 		})
@@ -1009,12 +1075,17 @@ func TestSetup(t *testing.T) {
 
 	f.Run("the OpenAI step says where keys are made", func(s *extensions.Scenario) {
 		s.GivenNoOpenAIKey().
-			Covers("SETUP-4.1.1").
+			Covers("SETUP-4.1.1", "SETUP-4.1.10").
 			When(spec.Get("/setup")).
 			Then("the hint links to OpenAI's key page").
 			ExpectStatus(http.StatusOK).
 			ExpectFacts().
-			ExpectElement(keyForm + ` #openai-key-hint a[href="https://platform.openai.com/api-keys"]`)
+			ExpectText(keyForm+` label[for="openai-api-key"]`, "OpenAI key").
+			ExpectElement(keyForm+` input#openai-api-key[name="openai_api_key"][required][autocomplete="off"][aria-describedby="openai-key-hint"]`).
+			ExpectElement(keyForm+` #openai-key-hint a[href="https://platform.openai.com/api-keys"]`).
+			ExpectText(`#openai-key-hint`, "Create an API key. gc checks the key at the Base URL below, or with OpenAI if you leave it blank.").
+			ExpectText(keyForm+` label[for="openai-base-url"]`, "Base URL").
+			ExpectElement(keyForm + ` input#openai-base-url[name="openai_base_url"][type="url"]:not([required])[aria-describedby="openai-base-url-hint"]`)
 	})
 
 	f.Run("the OpenAI step offers a base URL", func(s *extensions.Scenario) {
@@ -1073,7 +1144,7 @@ func TestSetup(t *testing.T) {
 
 	f.Run("a base URL that is not a URL", func(s *extensions.Scenario) {
 		s.GivenNoOpenAIKey().
-			Covers("SETUP-4.1.9").
+			Covers("SETUP-4.1.9", "SETUP-4.1.12").
 			When(saveKey("sk-spec-new").WithForm("openai_base_url", "localhost:8317")).
 			Then("nothing is saved or asked, and the field keeps the entry").
 			ExpectStatus(http.StatusUnprocessableEntity).
@@ -1082,6 +1153,7 @@ func TestSetup(t *testing.T) {
 			Expect(s.OpenAIAsked()).
 			ExpectText(setupAlert, "Enter an absolute http or https URL without credentials, query, or fragment").
 			ExpectElement(keyForm + ` input[name="openai_base_url"][value="localhost:8317"]`)
+		expectFieldError(s, "openai_base_url", "openai-base-url-hint")
 	})
 
 	f.Run("a proxy that does not accept the key", func(s *extensions.Scenario) {

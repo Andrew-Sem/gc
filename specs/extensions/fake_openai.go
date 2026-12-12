@@ -34,7 +34,13 @@ func (o *fakeOpenAI) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, errors.New("connection refused")
 	}
 	status := http.StatusOK
+	header := http.Header{}
 	switch {
+	case answer == http.StatusFound && req.URL.Path != "/login":
+		status = answer
+		header.Set("Location", "/login")
+	case answer == http.StatusFound:
+		status = http.StatusOK
 	case answer != 0:
 		status = answer
 	case req.Method != http.MethodGet || !strings.HasSuffix(req.URL.Path, "/models"):
@@ -42,7 +48,7 @@ func (o *fakeOpenAI) RoundTrip(req *http.Request) (*http.Response, error) {
 	case req.Header.Get("Authorization") == "Bearer "+RevokedOpenAIKey || !strings.HasPrefix(req.Header.Get("Authorization"), "Bearer "):
 		status = http.StatusUnauthorized
 	}
-	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(`{"data":[]}`)), Header: http.Header{}, Request: req}, nil
+	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(`{"data":[]}`)), Header: header, Request: req}, nil
 }
 
 func (s *Scenario) GivenOpenAIUnreachable() *Scenario {

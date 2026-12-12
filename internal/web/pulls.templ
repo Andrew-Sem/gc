@@ -10,7 +10,7 @@ import (
 
 templ pullsView(pulls []domain.OpenPull, rate domain.MergeRate) {
 	@ui.Page("Pull requests", ui.PullRequests) {
-		@ui.Heading("Pull requests", "Open agent PRs with their checks and the last merge decision.")
+		@ui.Heading("Pull requests", "Open agent PRs, their required checks and the latest merge decision.")
 		@pullsPanel(pulls, rate)
 		<script>
 			const pullsChanged = () => document.body.dispatchEvent(new Event("pulls-changed"));
@@ -23,57 +23,68 @@ templ pullsView(pulls []domain.OpenPull, rate domain.MergeRate) {
 
 templ pullsPanel(pulls []domain.OpenPull, rate domain.MergeRate) {
 	<div id="pulls-panel" hx-get="/pulls/panel" hx-trigger="pulls-changed from:body, every 60s" hx-swap="outerHTML" class="flex flex-col gap-4">
-		<p id="merge-rate" class="text-sm text-muted-foreground">{ rate.Text() }</p>
+		<p id="merge-rate" class="text-sm font-medium tabular-nums">{ rate.Text() }</p>
 		if len(pulls) == 0 {
 			@ui.Empty() {
-				No open PRs
+				<span class="mb-1 block font-medium text-foreground">No open PRs</span>
+				<a id="pulls-runs" href="/runs" class={ ui.Link }>View recent runs</a>
+			}
+		} else {
+			@ui.TableCard() {
+				<table id="pulls" aria-label="Open pull requests" class={ ui.Table }>
+					<thead class="[&_tr]:border-b">
+						<tr>
+							<th scope="col" class={ ui.TableHead }>Repository</th>
+							<th scope="col" class={ ui.TableHead }>PR</th>
+							<th scope="col" class={ ui.TableHead }>Checks</th>
+							<th scope="col" class={ ui.TableHead }>Decision</th>
+							<th scope="col" class={ ui.TableHead }>Reason</th>
+						</tr>
+					</thead>
+					<tbody>
+						for _, pull := range pulls {
+							<tr data-pull={ fmt.Sprintf("%s#%d", pull.Repository, pull.Number) } class={ ui.TableRow }>
+								<td data-cell="repository" data-label="Repository" class={ ui.TableCell + " font-medium wrap-anywhere" }>{ pull.Repository }</td>
+								<td data-cell="number" data-label="PR" class={ ui.TableCell }>
+									<a
+										id={ fmt.Sprintf("pull-%s-%d", strings.Replace(pull.Repository, "/", "--", 1), pull.Number) }
+										href={ templ.SafeURL(fmt.Sprintf("https://github.com/%s/pull/%d", pull.Repository, pull.Number)) }
+										aria-label={ pullLinkLabel(pull.Repository, pull.Number) }
+										class={ ui.Link + " inline-flex items-center gap-1 tabular-nums" }
+									>
+										{ fmt.Sprintf("#%d", pull.Number) }
+										@ui.Icon(ui.IconExternal, "size-3 opacity-60")
+									</a>
+								</td>
+								<td data-cell="checks" data-label="Checks" class={ ui.TableCell }>
+									<span class={ ui.Badge(checksBadge(pull.Checks)) + " max-w-full" }>
+										@ui.Icon(checksIcon(pull.Checks), "size-3")
+										<span class="min-w-0 wrap-anywhere whitespace-normal">{ pull.Checks }</span>
+									</span>
+								</td>
+								<td data-cell="decision" data-label="Decision" class={ ui.TableCell }>
+									<span class={ ui.Badge(decisionBadge(pull.Decision)) + " max-w-full" }>
+										switch decisionBadge(pull.Decision) {
+											case ui.Positive:
+												@ui.Icon(ui.IconCircleCheck, "size-3")
+											case ui.Negative:
+												@ui.Icon(ui.IconCross, "size-3")
+										}
+										<span class="whitespace-normal">{ pull.Decision }</span>
+									</span>
+								</td>
+								<td data-cell="reason" data-label="Reason" class={ ui.TableCell + " text-muted-foreground wrap-anywhere" }>{ pull.Reason }</td>
+							</tr>
+						}
+					</tbody>
+				</table>
 			}
 		}
-		@ui.TableCard() {
-			<table id="pulls" class={ ui.Table }>
-				<thead class="[&_tr]:border-b">
-					<tr>
-						<th class={ ui.TableHead }>Repository</th>
-						<th class={ ui.TableHead }>PR</th>
-						<th class={ ui.TableHead }>Checks</th>
-						<th class={ ui.TableHead }>Decision</th>
-						<th class={ ui.TableHead }>Reason</th>
-					</tr>
-				</thead>
-				<tbody>
-					for _, pull := range pulls {
-						<tr data-pull={ fmt.Sprintf("%s#%d", pull.Repository, pull.Number) } class={ ui.TableRow }>
-							<td data-cell="repository" class={ ui.TableCell + " font-medium" }>{ pull.Repository }</td>
-							<td data-cell="number" class={ ui.TableCell }>
-								<a href={ templ.SafeURL(fmt.Sprintf("https://github.com/%s/pull/%d", pull.Repository, pull.Number)) } class={ ui.Link + " inline-flex items-center gap-1" }>
-									{ fmt.Sprintf("#%d", pull.Number) }
-									@ui.Icon(ui.IconExternal, "size-3 opacity-60")
-								</a>
-							</td>
-							<td data-cell="checks" class={ ui.TableCell }>
-								<span class={ ui.Badge(checksBadge(pull.Checks)) }>
-									@ui.Icon(checksIcon(pull.Checks), "size-3")
-									{ pull.Checks }
-								</span>
-							</td>
-							<td data-cell="decision" class={ ui.TableCell }>
-								<span class={ ui.Badge(decisionBadge(pull.Decision)) }>
-									switch decisionBadge(pull.Decision) {
-										case ui.Positive:
-											@ui.Icon(ui.IconCircleCheck, "size-3")
-										case ui.Negative:
-											@ui.Icon(ui.IconCross, "size-3")
-									}
-									{ pull.Decision }
-								</span>
-							</td>
-							<td data-cell="reason" class={ ui.TableCell + " text-muted-foreground" }>{ pull.Reason }</td>
-						</tr>
-					}
-				</tbody>
-			</table>
-		}
 	</div>
+}
+
+func pullLinkLabel(repository string, number int) string {
+	return fmt.Sprintf("PR #%d in %s on GitHub", number, repository)
 }
 
 func checksBadge(checks string) ui.BadgeVariant {
@@ -93,7 +104,10 @@ func checksIcon(checks string) ui.IconName {
 	case ui.Negative:
 		return ui.IconCross
 	}
-	return ui.IconClock
+	if strings.HasPrefix(checks, "pending:") {
+		return ui.IconClock
+	}
+	return ui.IconInfo
 }
 
 func decisionBadge(decision string) ui.BadgeVariant {

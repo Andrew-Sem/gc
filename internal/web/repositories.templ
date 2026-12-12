@@ -23,34 +23,58 @@ templ repositoriesView(repositories []repositoryRow, setupDone bool) {
 templ repositoriesPanel(repositories []repositoryRow, state panelState) {
 	<section id="repositories-panel" hx-target="#repositories-panel" hx-swap="outerHTML" class="flex flex-col gap-4">
 		@ui.Card("", "") {
+			{{ nameError := repositoryNameError(state.problem) }}
 			<form hx-post="/repositories" class="flex flex-col gap-3 sm:flex-row sm:items-end">
-				<label class="flex flex-1 flex-col gap-2 text-sm font-medium">
-					Repository
-					<input name="repo" placeholder="owner/name" required autocomplete="off" list="repository-options" class={ ui.Input }/>
-				</label>
+				<div class="flex min-w-0 flex-1 flex-col gap-2">
+					<div class="flex flex-col gap-1">
+						<label for="repo" class="text-sm font-medium">Repository</label>
+						<span id="repo-hint" class="text-sm text-muted-foreground">Choose a suggestion or enter owner/name.</span>
+					</div>
+					<ui-input name="repo" default-value={ state.input } required>
+						<input
+							id="repo"
+							value={ state.input }
+							name="repo"
+							placeholder="owner/name"
+							required
+							autocomplete="off"
+							autocapitalize="none"
+							spellcheck="false"
+							list="repository-options"
+							if nameError != "" {
+								aria-invalid="true"
+								aria-describedby="repo-hint repo-error"
+							} else {
+								aria-describedby="repo-hint"
+							}
+							class={ ui.Input }
+						/>
+					</ui-input>
+				</div>
 				<datalist id="repository-options" hx-get="/repositories/options" hx-trigger="load" hx-target="this" hx-swap="outerHTML"></datalist>
-				<button class={ ui.Button(ui.Primary, ui.Regular) }>
-					@ui.Icon(ui.IconPlus, "")
-					Connect
-				</button>
+				<ui-button type="submit" class="contents">
+					<button type="submit" class={ ui.Button(ui.Primary, ui.Regular) }>
+						@ui.Icon(ui.IconPlus, "")
+						Connect
+					</button>
+				</ui-button>
 			</form>
+			if nameError != "" {
+				<div id="repo-error">
+					@ui.Alert() {
+						{ nameError }
+					}
+				</div>
+			}
 		}
 		switch state.problem {
-			case noAccess:
-				@ui.Alert() {
-					The app is not installed on this repository
-				}
-			case malformedName:
-				@ui.Alert() {
-					Enter the repository as owner/name
-				}
 			case githubSilent:
 				@ui.Alert() {
 					Could not check access: GitHub did not respond
 				}
 			case tokenRejected:
 				@ui.Alert() {
-					GitHub rejected the app. Check the GitHub App in <a href="/setup">setup</a>.
+					GitHub rejected the app. Check the GitHub App in <ui-button type="button" class="contents"><button type="button" data-open-settings class="cursor-pointer font-medium underline underline-offset-4">setup</button></ui-button>.
 				}
 			case githubFailed:
 				@ui.Alert() {
@@ -59,10 +83,6 @@ templ repositoriesPanel(repositories []repositoryRow, state panelState) {
 			case rateLimited:
 				@ui.Alert() {
 					GitHub rate limit reached. Try again later.
-				}
-			case moved:
-				@ui.Alert() {
-					GitHub moved this repository. Enter its current name.
 				}
 			case notConnected:
 				@ui.Alert() {
@@ -93,34 +113,46 @@ templ repositoriesPanel(repositories []repositoryRow, state panelState) {
 	</section>
 }
 
+func repositoryNameError(p problem) string {
+	switch p {
+	case noAccess:
+		return "The app is not installed on this repository"
+	case malformedName:
+		return "Enter the repository as owner/name"
+	case moved:
+		return "GitHub moved this repository. Enter its current name."
+	}
+	return ""
+}
+
 templ repositoryList(repositories []repositoryRow) {
 	if len(repositories) == 0 {
 		@ui.Empty() {
 			No repositories yet. Connect one above.
 		}
 	}
-	<ul id="repositories" class="divide-y rounded-xl border bg-card shadow-xs empty:hidden">
+	<ul id="repositories" class="@container divide-y rounded-xl border bg-card shadow-xs empty:hidden">
 		for _, row := range repositories {
-			<li data-repository={ row.Name } class="flex flex-col gap-3 px-4 py-4 md:flex-row md:items-center md:justify-between">
+			<li data-repository={ row.Name } class="flex flex-col gap-3 p-4 @3xl:flex-row @3xl:items-center @3xl:justify-between">
 				<div class="flex min-w-0 flex-col gap-1">
-					<span class="truncate font-medium">{ row.Name }</span>
+					<span class="font-medium wrap-anywhere">{ row.Name }</span>
 					<span class="text-sm text-muted-foreground">{ settingsSummary(row.Settings) }</span>
 				</div>
 				{ " " }
-				<div class="flex flex-wrap items-center gap-2">
-					<button hx-post={ runPath(row.Name) } class={ ui.Button(ui.Primary, ui.Small) }>
+				<div class="grid shrink-0 gap-2 @min-[17rem]:grid-cols-2 @lg:flex @lg:items-center @max-lg:*:min-h-10">
+					<button hx-post={ runPath(row.Name) } aria-label={ "Run now for " + row.Name } class={ ui.Button(ui.Primary, ui.Small) }>
 						@ui.Icon(ui.IconPlay, "")
 						Run now
 					</button>
-					<button hx-post={ sweepPath(row.Name) } class={ ui.Button(ui.Outline, ui.Small) }>
+					<button hx-post={ sweepPath(row.Name) } aria-label={ "Sweep now for " + row.Name } class={ ui.Button(ui.Outline, ui.Small) }>
 						@ui.Icon(ui.IconSweep, "")
 						Sweep now
 					</button>
-					<button hx-post={ disconnectPath(row.Name) } class={ ui.Button(ui.Destructive, ui.Small) }>
+					<button hx-post={ disconnectPath(row.Name) } aria-label={ "Disconnect " + row.Name } class={ ui.Button(ui.Destructive, ui.Small) }>
 						@ui.Icon(ui.IconDisconnect, "")
 						Disconnect
 					</button>
-					<a href={ templ.SafeURL(settingsPath(row.Name)) } class={ ui.Button(ui.Ghost, ui.Small) }>
+					<a href={ templ.SafeURL(settingsPath(row.Name)) } aria-label={ "Settings for " + row.Name } class={ ui.Button(ui.Ghost, ui.Small) }>
 						@ui.Icon(ui.IconSettings, "")
 						Settings
 					</a>

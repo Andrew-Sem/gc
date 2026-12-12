@@ -225,6 +225,23 @@ func TestReceiveWebhooks(t *testing.T) {
 		})
 	}
 
+	for _, tt := range []struct {
+		name   string
+		change func(*extensions.PullRequest)
+	}{
+		{"an unknown state", func(pr *extensions.PullRequest) { pr.State = "pending" }},
+		{"a non-boolean mergeable value", func(pr *extensions.PullRequest) { pr.Mergeable = `"true"` }},
+	} {
+		f.Run("a PR delivery with "+tt.name, func(s *extensions.Scenario) {
+			s.Covers("HOOK-2.1.2").
+				Given(ourPR...).
+				When(delivery(tt.change)).
+				Then("the delivery is refused and nothing is recorded").
+				ExpectStatus(http.StatusBadRequest).
+				ExpectFacts()
+		})
+	}
+
 	f.Run("a body over the limit", func(s *extensions.Scenario) {
 		s.Covers("HOOK-2.1.3").
 			Given(ourPR...).
@@ -378,6 +395,25 @@ func TestReceiveWebhooks(t *testing.T) {
 				Given(ourPR...).
 				When(extensions.CheckRunDeliveryWithout(checkRun(nil), field)).
 				Then("the request is rejected and nothing is recorded").
+				ExpectStatus(http.StatusBadRequest).
+				ExpectFacts()
+		})
+	}
+
+	for _, tt := range []struct {
+		name   string
+		change func(*extensions.CheckRunEvent)
+	}{
+		{"name", func(e *extensions.CheckRunEvent) { e.Name = "" }},
+		{"head", func(e *extensions.CheckRunEvent) { e.HeadSHA = "" }},
+		{"status", func(e *extensions.CheckRunEvent) { e.Status = "" }},
+	} {
+		f.Run("a check run with an empty "+tt.name, func(s *extensions.Scenario) {
+			s.Covers("HOOK-5.1.4").
+				Given(ourPR...).
+				Given(checkRunState(7, checkRun(nil))).
+				When(extensions.CheckRunDelivery(checkRun(tt.change))).
+				Then("the delivery is refused and the known state stays").
 				ExpectStatus(http.StatusBadRequest).
 				ExpectFacts()
 		})

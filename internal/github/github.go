@@ -95,10 +95,18 @@ func (c *Client) installation(ctx context.Context, fullName string) (int64, erro
 func (c *Client) Token(ctx context.Context, fullName string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, lookupLimit)
 	defer cancel()
-	return c.token(ctx, fullName)
+	return c.token(ctx, fullName, agentPermissions)
 }
 
-func (c *Client) token(ctx context.Context, fullName string) (string, error) {
+var agentPermissions = map[string]string{"contents": "write", "pull_requests": "write"}
+
+func (c *Client) SweepToken(ctx context.Context, fullName string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, lookupLimit)
+	defer cancel()
+	return c.token(ctx, fullName, map[string]string{"contents": "write", "pull_requests": "read", "checks": "read"})
+}
+
+func (c *Client) token(ctx context.Context, fullName string, permissions map[string]string) (string, error) {
 	id, err := c.installation(ctx, fullName)
 	if err != nil {
 		return "", err
@@ -106,7 +114,7 @@ func (c *Client) token(ctx context.Context, fullName string) (string, error) {
 	_, name, _ := strings.Cut(fullName, "/")
 	body, err := json.Marshal(map[string]any{
 		"repositories": []string{name},
-		"permissions":  map[string]string{"contents": "write", "pull_requests": "write"},
+		"permissions":  permissions,
 	})
 	if err != nil {
 		return "", err
@@ -232,7 +240,7 @@ func (c *Client) CreatePR(ctx context.Context, fullName string, change contract.
 	}
 	ctx, cancel := context.WithTimeout(ctx, createPRLimit)
 	defer cancel()
-	token, err := c.token(ctx, fullName)
+	token, err := c.token(ctx, fullName, agentPermissions)
 	if err != nil {
 		return 0, err
 	}

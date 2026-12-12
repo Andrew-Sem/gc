@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"slices"
 	"time"
 
 	"github.com/Andrew-Sem/gc/specs/contract"
@@ -26,71 +27,84 @@ func WakeUpWith(journal contract.Journal, now time.Time, admit func(repository s
 }
 
 func HasRoom(facts []contract.Fact, repository string) (open, limit int, room bool) {
-	open, limit = openPRs(facts, repository), RepositorySettings(facts, repository).Limit
-	return open, limit, open < limit
+	open, settings, room := admission(facts, repository)
+	return open, settings.Limit, room
+}
+
+func admission(facts []contract.Fact, repository string) (open int, settings Settings, room bool) {
+	settings = RepositorySettings(facts, repository)
+	states, _ := prStates(facts, repository, false)
+	for _, isOpen := range states {
+		if isOpen {
+			open++
+		}
+	}
+	return open, settings, open < settings.Limit
 }
 
 func Admit(journal contract.Journal, repository string) (contract.AdmissionApproved, bool) {
 	facts := journal.Facts()
-	if open, limit, room := HasRoom(facts, repository); !room {
-		journal.Append(contract.AdmissionDeclined{Repository: repository, Open: open, Limit: limit})
+	open, settings, room := admission(facts, repository)
+	if !room {
+		journal.Append(contract.AdmissionDeclined{Repository: repository, Open: open, Limit: settings.Limit})
 		return contract.AdmissionApproved{}, false
 	}
 	approval := contract.AdmissionApproved{
 		Repository:          repository,
 		OpenAIBaseURL:       OpenAIBaseURL(facts),
-		ReportInDescription: RepositorySettings(facts, repository).ReportInDescription,
+		ReportInDescription: settings.ReportInDescription,
 	}
 	journal.Append(approval)
 	return approval, true
 }
 
 func WorkingRun(facts []contract.Fact, repository string) int {
-	for _, run := range Runs(facts) {
-		if run.Repository == repository && run.Running() {
-			return run.Number
+	working := map[int]bool{}
+	for _, fact := range facts {
+		switch f := fact.(type) {
+		case contract.AgentRunStarted:
+			if f.Repository == repository {
+				working[f.Run] = true
+			}
+		case contract.AgentRunFinished:
+			if f.Outcome != "" {
+				delete(working, f.Run)
+			}
 		}
 	}
-	return 0
+	latest := 0
+	for number := range working {
+		latest = max(latest, number)
+	}
+	return latest
 }
 
 func PendingRunRequest(facts []contract.Fact, repository string) bool {
-	pending := false
-	for _, f := range facts {
-		switch f := f.(type) {
+	for _, fact := range slices.Backward(facts) {
+		switch f := fact.(type) {
 		case contract.RunRequested:
-			pending = pending || f.Repository == repository
+			if f.Repository == repository {
+				return true
+			}
+		case contract.RepositoryDisconnected:
+			if f.FullName == repository {
+				return false
+			}
 		case contract.AdmissionApproved:
-			pending = pending && f.Repository != repository
+			if f.Repository == repository {
+				return false
+			}
 		case contract.AdmissionDeclined:
-			pending = pending && f.Repository != repository
+			if f.Repository == repository {
+				return false
+			}
 		}
 	}
-	return pending
-}
-
-func openPRs(facts []contract.Fact, repository string) int {
-	return len(OpenPRs(facts, repository))
+	return false
 }
 
 func OpenPRs(facts []contract.Fact, repository string) []int {
-	var order []int
-	open := map[int]bool{}
-	for _, f := range facts {
-		switch f := f.(type) {
-		case contract.PrCreated:
-			if f.Repository == repository {
-				if _, known := open[f.Number]; !known {
-					order = append(order, f.Number)
-				}
-				open[f.Number] = true
-			}
-		case contract.PrStateChanged:
-			if _, ours := open[f.Number]; ours && f.Repository == repository {
-				open[f.Number] = f.Open
-			}
-		}
-	}
+	open, order := prStates(facts, repository, true)
 	var numbers []int
 	for _, number := range order {
 		if open[number] {
@@ -98,4 +112,29 @@ func OpenPRs(facts []contract.Fact, repository string) []int {
 		}
 	}
 	return numbers
+}
+
+func prStates(facts []contract.Fact, repository string, ordered bool) (map[int]bool, []int) {
+	var order []int
+	open := map[int]bool{}
+	for _, f := range facts {
+		switch f := f.(type) {
+		case contract.PrCreated:
+			if f.Repository != repository {
+				continue
+			}
+			if _, known := open[f.Number]; ordered && !known {
+				order = append(order, f.Number)
+			}
+			open[f.Number] = true
+		case contract.PrStateChanged:
+			if f.Repository != repository {
+				continue
+			}
+			if _, ours := open[f.Number]; ours {
+				open[f.Number] = f.Open
+			}
+		}
+	}
+	return open, order
 }

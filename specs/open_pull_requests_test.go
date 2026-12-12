@@ -48,6 +48,16 @@ func TestOpenPullRequests(t *testing.T) {
 			ExpectFacts(append(hangingSweep("acme/api", numbersUpTo(121)), declined(121), declined(121))...)
 	})
 
+	f.Run("a wake-up more than an hour late behind a manual sweep is skipped", func(s *extensions.Scenario) {
+		facts := []contract.Fact{contract.SweepRequested{Repository: "acme/api"}}
+		facts = append(facts, hangingSweep("acme/api", numbersUpTo(62))...)
+		lateSweep(s.Covers("OPEN-1.1.8"), 1, 62).
+			GivenSweepRequestedAt("acme/api", "05:59").
+			WhenRunning("05:58", 65*time.Minute).
+			Then("after the sweep until 07:01, the 06:00 sweep and decision are skipped but the 07:00 decision is made").
+			ExpectFacts(append(facts, declined(62))...)
+	})
+
 	f.Run("no decision right after the start", func(s *extensions.Scenario) {
 		s.Covers("OPEN-1.1.3").
 			Given(contract.RepositoryConnected{FullName: "acme/api"}).
@@ -594,6 +604,70 @@ func TestOpenPullRequests(t *testing.T) {
 			)
 	})
 
+	for _, trigger := range []string{"a wake-up", "a run request"} {
+		givenDecisionAt1500 := func(s *extensions.Scenario) []contract.Fact {
+			s.Given(contract.RepositoryConnected{FullName: "acme/api"})
+			if trigger == "a run request" {
+				s.Given(contract.RepositorySettingsChanged{Repository: "acme/api", Pace: 0, Limit: 12, At: at("14:00")}).
+					GivenRunRequestedAt("acme/api", "15:00")
+				return []contract.Fact{contract.RunRequested{Repository: "acme/api"}}
+			}
+			return nil
+		}
+
+		f.Run("disconnect during approval at "+trigger, func(s *extensions.Scenario) {
+			requested := givenDecisionAt1500(s.Covers("OPEN-1.1.9"))
+			s.GivenAgentHangs().
+				WhenRunningWithSlowApproval("14:59", 2*time.Minute, 2*time.Second, "15:00:01", spec.Post("/repositories/acme/api/disconnect")).
+				Then("the approval and run start precede the disconnect").
+				ExpectFacts(append(requested,
+					contract.AdmissionApproved{Repository: "acme/api"},
+					contract.AgentRunStarted{Run: 1, Repository: "acme/api", At: at("15:00").Add(2 * time.Second)},
+					contract.RepositoryDisconnected{FullName: "acme/api"},
+					contract.AgentRunFinished{Run: 1, Repository: "acme/api", Outcome: contract.OutcomeInterrupted, Reason: extensions.StoppedAgentReason, At: at("15:01")},
+				)...).
+				Expect(s.AgentAsked("acme/api"))
+		})
+
+		f.Run("stop during approval at "+trigger, func(s *extensions.Scenario) {
+			requested := givenDecisionAt1500(s.Covers("OPEN-2.8.4"))
+			s.WhenStoppedDuringApproval("14:59", time.Minute+time.Second, 2*time.Second).
+				Then("the approval is recorded without starting a run").
+				ExpectFacts(append(requested, contract.AdmissionApproved{Repository: "acme/api"})...).
+				Expect(s.AgentAsked())
+		})
+	}
+
+	f.Run("a stop during a sweep", func(s *extensions.Scenario) {
+		lateSweep(s.Covers("OPEN-2.8.3"), 1, 1).
+			Given(contract.RepositoryConnected{FullName: "acme/web"}).
+			GivenRunRequestedAt("acme/web", "06:00:10").
+			WhenRunning("05:59", 90*time.Second).
+			Then("neither the hourly decisions nor the waiting request start work").
+			ExpectFacts(
+				extensions.OpenPullOnGitHub().Snapshot("acme/api", 1),
+				contract.MergeApproved{Repository: "acme/api", Number: 1, HeadSHA: "abc123"},
+				contract.RunRequested{Repository: "acme/web"},
+			).
+			Expect(s.AgentAsked())
+	})
+
+	f.Run("a stop when the first run takes longer to exit", func(s *extensions.Scenario) {
+		s.Covers("OPEN-2.8.2").
+			Given(contract.RepositoryConnected{FullName: "acme/api"}, contract.RepositoryConnected{FullName: "acme/web"}).
+			GivenAgentHangs().
+			WhenRunningWithSlowStop("14:59", 2*time.Minute, "acme/web", 3*time.Second).
+			Then("the two interruptions are recorded in run order with the time of the stop").
+			ExpectFacts(
+				contract.AdmissionApproved{Repository: "acme/web"},
+				contract.AdmissionApproved{Repository: "acme/api"},
+				contract.AgentRunStarted{Run: 1, Repository: "acme/web", At: at("15:00")},
+				contract.AgentRunStarted{Run: 2, Repository: "acme/api", At: at("15:00")},
+				contract.AgentRunFinished{Run: 1, Repository: "acme/web", Outcome: contract.OutcomeInterrupted, Reason: extensions.StoppedAgentReason, At: at("15:01")},
+				contract.AgentRunFinished{Run: 2, Repository: "acme/api", Outcome: contract.OutcomeInterrupted, Reason: extensions.StoppedAgentReason, At: at("15:01")},
+			)
+	})
+
 	f.Run("a stop while GitHub creates the PR", func(s *extensions.Scenario) {
 		s.Covers("OPEN-2.8.1").
 			Given(contract.RepositoryConnected{FullName: "acme/api"}).
@@ -658,6 +732,22 @@ func TestOpenPullRequests(t *testing.T) {
 				contract.AdmissionApproved{Repository: "acme/api"},
 				contract.AgentRunStarted{Run: 1, Repository: "acme/api", At: at("00:00")},
 				contract.AgentRunFinished{Run: 1, Repository: "acme/api", Outcome: contract.OutcomeTimedOut, Reason: extensions.StoppedAgentReason, At: at("02:00")},
+			).
+			Expect(s.GitHubNotAsked())
+	})
+
+	f.Run("a stop after the run limit while the agent is still exiting", func(s *extensions.Scenario) {
+		s.Covers("OPEN-2.5.1").
+			Given(contract.RepositoryConnected{FullName: "acme/api"}, contract.RepositorySettingsChanged{Repository: "acme/api", Pace: 0, Limit: 12, At: at("14:00")}).
+			GivenRunRequestedAt("acme/api", "15:01").
+			GivenAgentHangs().
+			WhenRunningWithSlowStop("15:00", 2*time.Hour+time.Minute+time.Second, "acme/api", 3*time.Second).
+			Then("the run is still recorded as timed out, not interrupted").
+			ExpectFacts(
+				contract.RunRequested{Repository: "acme/api"},
+				contract.AdmissionApproved{Repository: "acme/api"},
+				contract.AgentRunStarted{Run: 1, Repository: "acme/api", At: at("15:01")},
+				contract.AgentRunFinished{Run: 1, Repository: "acme/api", Outcome: contract.OutcomeTimedOut, Reason: extensions.StoppedAgentReason, At: at("17:01").Add(3 * time.Second)},
 			).
 			Expect(s.GitHubNotAsked())
 	})
@@ -854,6 +944,21 @@ func TestOpenPullRequests(t *testing.T) {
 		})
 	}
 
+	f.Run("run a repository reconnected after a pending request", func(s *extensions.Scenario) {
+		s.Covers("OPEN-3.2.4").
+			Given(
+				contract.RepositoryConnected{FullName: "acme/api"},
+				contract.RunRequested{Repository: "acme/api"},
+				contract.RepositoryDisconnected{FullName: "acme/api"},
+				contract.RepositoryConnected{FullName: "acme/api"},
+			).
+			When(spec.Post("/repositories/acme/api/run")).
+			Then("the old request is no longer pending").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts(contract.RunRequested{Repository: "acme/api"}).
+			ExpectText(`#repositories-panel [role="status"]`, "Run requested. Follow it on the runs page.")
+	})
+
 	f.Run("run a repository whose other repository has a pending request now", func(s *extensions.Scenario) {
 		s.Given(contract.RepositoryConnected{FullName: "acme/api"}, contract.RepositoryConnected{FullName: "acme/web"}).
 			Given(contract.RunRequested{Repository: "acme/web"}, contract.AgentRunStarted{Run: 4, Repository: "acme/web", At: at("00:00")}).
@@ -894,6 +999,66 @@ func TestOpenPullRequests(t *testing.T) {
 			ExpectFacts()
 	})
 
+	f.Run("a run request as soon as gc accepts requests", func(s *extensions.Scenario) {
+		s.Covers("OPEN-3.2.1", "OPEN-3.2.2").
+			Given(
+				contract.RepositoryConnected{FullName: "acme/web"},
+				contract.RunRequested{Repository: "acme/web"},
+				contract.RepositoryConnected{FullName: "acme/api"},
+			).
+			GivenRunRequestedAt("acme/api", "15:30").
+			WhenRunning("15:30", time.Minute).
+			Then("only the new request starts a run").
+			ExpectFacts(
+				contract.RunRequested{Repository: "acme/api"},
+				contract.AdmissionApproved{Repository: "acme/api"},
+				contract.AgentRunStarted{Run: 1, Repository: "acme/api", At: at("15:30")},
+				contract.AgentRunFinished{Run: 1, Repository: "acme/api", Outcome: contract.OutcomeNoPR, At: at("15:30")},
+			).
+			Expect(s.AgentAsked("acme/api"))
+	})
+
+	f.Run("disconnect during the sweep before a wake-up decision", func(s *extensions.Scenario) {
+		lateSweep(s.Covers("OPEN-1.1.2"), 1, 1).
+			WhenRunningWithRequest("05:59", 3*time.Minute, "06:00:10", spec.Post("/repositories/acme/api/disconnect")).
+			Then("the repository is disconnected before GitHub answers and gets no decision").
+			ExpectFacts(
+				extensions.OpenPullOnGitHub().Snapshot("acme/api", 1),
+				contract.MergeApproved{Repository: "acme/api", Number: 1, HeadSHA: "abc123"},
+				contract.RepositoryDisconnected{FullName: "acme/api"},
+				contract.MergeFailed{Repository: "acme/api", Number: 1, Reason: "GitHub did not answer"},
+			).
+			Expect(s.AgentAsked())
+	})
+
+	f.Run("disconnect while run requests wait for a sweep", func(s *extensions.Scenario) {
+		lateSweep(s.Covers("OPEN-1.1.2", "OPEN-3.2.3"), 0, 1).
+			Given(contract.RepositoryConnected{FullName: "acme/web"}, contract.RepositoryConnected{FullName: "acme/app"}).
+			GivenSweepRequestedAt("acme/api", "10:01").
+			GivenRunRequestedAt("acme/web", "10:01:10").
+			GivenRunRequestedAt("acme/app", "10:01:15").
+			GivenFactWrittenAt("10:01:20", contract.RepositoryDisconnected{FullName: "acme/web"}).
+			GivenFactWrittenAt("10:01:25", contract.RepositoryDisconnected{FullName: "acme/app"}).
+			GivenFactWrittenAt("10:01:30", contract.RepositoryConnected{FullName: "acme/app"}).
+			GivenRunRequestedAt("acme/api", "10:01:40").
+			WhenRunning("10:00", 3*time.Minute).
+			Then("only the request for the continuously connected repository gets a decision").
+			ExpectFacts(
+				contract.SweepRequested{Repository: "acme/api"},
+				extensions.OpenPullOnGitHub().Snapshot("acme/api", 1),
+				contract.MergeApproved{Repository: "acme/api", Number: 1, HeadSHA: "abc123"},
+				contract.RunRequested{Repository: "acme/web"},
+				contract.RunRequested{Repository: "acme/app"},
+				contract.RepositoryDisconnected{FullName: "acme/web"},
+				contract.RepositoryDisconnected{FullName: "acme/app"},
+				contract.RepositoryConnected{FullName: "acme/app"},
+				contract.RunRequested{Repository: "acme/api"},
+				contract.MergeFailed{Repository: "acme/api", Number: 1, Reason: "GitHub did not answer"},
+				declined(1),
+			).
+			Expect(s.AgentAsked())
+	})
+
 	f.RunLaunch("a run request starts a run at once", func(s *extensions.Launch) {
 		s.GivenGitHubSees("acme/api").
 			GivenJournal(contract.RepositoryConnected{FullName: "acme/api"}).
@@ -902,6 +1067,17 @@ func TestOpenPullRequests(t *testing.T) {
 			ThenTheRunEnds().
 			ExpectStatus(http.StatusOK).
 			ExpectJournalKinds("RepositoryConnected", "RunRequested", "AdmissionApproved", "AgentRunStarted", "AgentRunFinished")
+	})
+
+	f.RunLaunch("request a run after restarting with an undecided request", func(s *extensions.Launch) {
+		s.GivenGitHubSees("acme/api").
+			GivenJournal(contract.RepositoryConnected{FullName: "acme/api"}, contract.RunRequested{Repository: "acme/api"}).
+			Covers("OPEN-3.2.5").
+			When(spec.Post("/repositories/acme/api/run")).
+			ThenTheRunEnds().
+			ExpectStatus(http.StatusOK).
+			ExpectElement(`#repositories-panel [role="status"]:contains("Run requested. Follow it on the runs page.") a[href="/runs"]`).
+			ExpectJournalKinds("RepositoryConnected", "RunRequested", "RunRequested", "AdmissionApproved", "AgentRunStarted", "AgentRunFinished")
 	})
 
 	f.RunLaunch("a run request with no room is declined at once", func(s *extensions.Launch) {

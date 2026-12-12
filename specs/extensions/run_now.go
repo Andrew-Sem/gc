@@ -45,7 +45,7 @@ func (l *Launch) waitRunEnd() []spec.Problem {
 				return nil
 			}
 		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
 	}
 	return []spec.Problem{launchProblem(fmt.Sprintf("expected the run to end within %s", runEndLimit))}
 }

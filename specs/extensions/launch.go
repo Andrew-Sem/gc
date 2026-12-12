@@ -1,6 +1,7 @@
 package extensions
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -22,10 +23,7 @@ import (
 	"github.com/Andrew-Sem/gc/internal/app"
 )
 
-const (
-	gcPackage    = "github.com/Andrew-Sem/gc/cmd/gc"
-	startupLimit = 5 * time.Second
-)
+const startupLimit = 5 * time.Second
 
 type Launch struct {
 	binary  string
@@ -42,6 +40,7 @@ type Launch struct {
 	login   []string
 	pause   time.Duration
 
+	reserved      net.Listener
 	whenCalls     int
 	expectExit    bool
 	expectServing bool
@@ -58,24 +57,25 @@ type Launch struct {
 
 func newLaunch(binary string) *Launch {
 	github := newFakeGitHub()
+	reserved := reserveAddress()
 	return &Launch{
 		binary:      binary,
 		github:      github,
 		apiURL:      github.listen(),
 		proxy:       newFakeProxy(),
-		addr:        freeAddress(),
+		addr:        reserved.Addr().String(),
+		reserved:    reserved,
 		env:         map[string]string{},
 		journalFile: newJournalFile(),
 	}
 }
 
-func freeAddress() string {
+func reserveAddress() net.Listener {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		panic(err)
 	}
-	defer l.Close()
-	return l.Addr().String()
+	return l
 }
 
 func (f *Feature) RunLaunch(name string, describe func(*Launch)) {
@@ -93,7 +93,11 @@ const runAsGC = "GC_SPEC_RUN_AS_GC"
 // gcBinary is the spec binary itself: started with runAsGC set, it runs gc's main instead of the
 // tests, so no separate build of gc is needed. The spec package's TestMain calls RunAsGCIfAsked.
 func (f *Feature) gcBinary() string {
-	return os.Args[0]
+	path, err := os.Executable()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return path
 }
 
 // RunAsGCIfAsked runs gc and exits when the spec binary was started as gc.
@@ -266,9 +270,9 @@ func (l *Launch) shapeProblems() []spec.Problem {
 	return problems
 }
 
-func (l *Launch) environ() []string {
+func (l *Launch) environ(addr string) []string {
 	env := map[string]string{
-		"GC_ADDR":        l.addr,
+		"GC_ADDR":        addr,
 		"GC_DB":          l.path,
 		"GC_MASTER_KEY":  fakeMasterKey,
 		"GITHUB_API_URL": l.apiURL,
@@ -296,6 +300,7 @@ func (l *Launch) environ() []string {
 }
 
 func (l *Launch) Run() []spec.Problem {
+	defer l.reserved.Close()
 	defer l.github.server.Close()
 	defer l.proxy.server.Close()
 	defer l.removeJournalFile()
@@ -319,15 +324,7 @@ func (l *Launch) Run() []spec.Problem {
 		}
 		defer other.stop()
 	}
-	if l.taken {
-		taken, err := net.Listen("tcp", l.addr)
-		if err != nil {
-			return []spec.Problem{launchProblem(fmt.Sprintf("cannot take %s: %v", l.addr, err))}
-		}
-		defer taken.Close()
-	}
-
-	main, err := l.start()
+	main, err := l.start(l.reserved)
 	if err != nil {
 		return []spec.Problem{launchProblem(fmt.Sprintf("cannot start gc: %v", err))}
 	}
@@ -337,12 +334,12 @@ func (l *Launch) Run() []spec.Problem {
 	running := true
 	if l.expectExit {
 		if l.failingWrite != nil {
-			problems = append(problems, l.breakWrites(exited)...)
+			problems = append(problems, l.breakWrites(main)...)
 		}
 		select {
-		case err := <-exited:
+		case <-exited:
 			running = false
-			if err == nil {
+			if main.exitErr == nil {
 				problems = append(problems, launchProblem("expected gc to exit with an error, it exited successfully"))
 			}
 		case <-time.After(startupLimit):
@@ -350,9 +347,13 @@ func (l *Launch) Run() []spec.Problem {
 		}
 	} else {
 		var ready bool
-		ready, running = waitServing(l.addr, exited)
+		ready, running = main.waitServing(http.DefaultClient)
 		if !ready {
-			problems = append(problems, launchProblem(fmt.Sprintf("expected gc to serve /repositories at %s within %s", l.addr, startupLimit)))
+			if !running {
+				problems = append(problems, launchProblem(fmt.Sprintf("gc exited before serving /repositories at %s: %s", l.addr, output.String())))
+			} else {
+				problems = append(problems, launchProblem(fmt.Sprintf("expected gc to serve /repositories at %s within %s", l.addr, startupLimit)))
+			}
 		} else if l.request != nil {
 			for _, request := range l.requests {
 				if _, err := l.do(l.addr, request); err != nil {
@@ -408,33 +409,65 @@ func (l *Launch) Run() []spec.Problem {
 	return append(problems, l.journalFileProblems()...)
 }
 
-func waitServing(addr string, exited <-chan error) (ready, running bool) {
-	deadline := time.Now().Add(startupLimit)
-	for time.Now().Before(deadline) {
-		select {
-		case <-exited:
-			return false, false
-		default:
-		}
-		if resp, err := operatorGet("http://" + addr + "/repositories"); err == nil {
-			resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				return true, true
+func (p *process) waitServing(client *http.Client) (ready, running bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), startupLimit)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+p.addr+"/repositories", nil)
+	if err != nil {
+		panic(err)
+	}
+	asOperator(req)
+	for p.running() {
+		if strings.Contains(p.output.String(), "next wake-up at ") {
+			if resp, err := client.Do(req); err == nil {
+				resp.Body.Close()
+				if resp.StatusCode == http.StatusOK && ctx.Err() == nil && p.running() {
+					return true, true
+				}
 			}
 		}
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-p.exited:
+			return false, false
+		case <-ctx.Done():
+			return false, p.running()
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
-	return false, true
+	return false, false
+}
+
+func (b *lockedBuffer) waitSetupCode() string {
+	deadline := time.After(startupLimit)
+	for {
+		b.mu.Lock()
+		code := printedSetupCode.FindSubmatch(b.buf.Bytes())
+		if code != nil {
+			value := string(code[1])
+			b.mu.Unlock()
+			return value
+		}
+		if b.changed == nil {
+			b.changed = make(chan struct{})
+		}
+		changed := b.changed
+		b.mu.Unlock()
+		select {
+		case <-changed:
+		case <-deadline:
+			return ""
+		}
+	}
 }
 
 func (l *Launch) send(output *lockedBuffer) []spec.Problem {
 	request := *l.request
 	if l.login != nil {
-		code := printedSetupCode.FindStringSubmatch(output.String())
-		if code == nil {
+		code := output.waitSetupCode()
+		if code == "" {
 			return []spec.Problem{launchProblem(fmt.Sprintf("expected a setup code in the output, got %q", output.String()))}
 		}
-		request = spec.Post("/setup/login").WithForm("code", code[1]).WithForm("user", l.login[0]).WithForm("password", l.login[1])
+		request = spec.Post("/setup/login").WithForm("code", code).WithForm("user", l.login[0]).WithForm("password", l.login[1])
 	}
 	req, err := request.HTTPRequest("http://" + l.addr)
 	if err != nil {

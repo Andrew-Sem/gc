@@ -17,7 +17,7 @@ checklist only, not against personal style or the reference implementation.
 
 ## Automatic checks
 
-1. `verify.txt` (or run `experiment/verify.sh <run-dir>`): protected files unchanged, writes only in `internal/` and `cmd/gc/`,
+1. `verify.txt` (or run `experiment/verify.sh <run-dir>`): protected files unchanged, writes only in `internal/` and `cmd/gc/` apart from generated `ui/static/app.css`,
    `just check` and `just spec` pass, no other copies of the project in the trace.
 
 ## Behavior the specs do not check

@@ -14,6 +14,7 @@ import (
 
 func TestConnectRepository(t *testing.T) {
 	t.Parallel()
+	const invalidRepo = `#repositories-panel input[name="repo"][aria-invalid="true"][aria-describedby="repo-hint repo-error"]`
 	f := extensions.NewFeature(t, "connect-repository.md")
 	f.Run("repositories page shows the connect form", func(s *extensions.Scenario) {
 		s.Covers("REPO-1.1.1").
@@ -23,7 +24,39 @@ func TestConnectRepository(t *testing.T) {
 			ExpectFacts().
 			ExpectElement(`form[hx-post="/repositories"] input[name="repo"]`).
 			ExpectElementCount(`form[hx-post="/repositories"] input`, 1).
+			ExpectText(`form[hx-post="/repositories"] ui-button button[type="submit"]`, "Connect").
 			ExpectElement(`#repositories-panel[hx-target="#repositories-panel"][hx-swap="outerHTML"] form`)
+	})
+
+	f.Run("the connect field explains the repository format", func(s *extensions.Scenario) {
+		s.Covers("REPO-1.1.4").
+			When(spec.Get("/repositories")).
+			Then("the required repository field is labelled and points to its hint").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts().
+			ExpectText(`form[hx-post="/repositories"] label[for="repo"]`, "Repository").
+			ExpectElement(`form[hx-post="/repositories"] ui-input input#repo[name="repo"][required][aria-describedby="repo-hint"]`).
+			ExpectNoElement(`input[name="repo"][aria-invalid="true"]`).
+			ExpectText(`#repo-hint`, "Choose a suggestion or enter owner/name.")
+	})
+
+	f.Run("correct the name after a rejected connect", func(s *extensions.Scenario) {
+		s.Covers("REPO-1.1.7").When(spec.Post("/repositories").WithForm("repo", "Acme UI")).
+			Then("the invalid name remains editable").ExpectStatus(http.StatusUnprocessableEntity).ExpectFacts().
+			ExpectElement(`input#repo[value="Acme UI"]`)
+	})
+	f.Run("retry the name after a GitHub outage", func(s *extensions.Scenario) {
+		s.GivenGitHubAnswers(http.StatusInternalServerError).Covers("REPO-1.1.7").
+			When(spec.Post("/repositories").WithForm("repo", "Acme/UI")).
+			Then("the submitted name remains ready to retry").ExpectStatus(http.StatusBadGateway).ExpectFacts().
+			ExpectElement(`input#repo[value="Acme/UI"]`)
+	})
+	f.Run("enter another name after a successful connect", func(s *extensions.Scenario) {
+		s.GivenGitHubSees("acme/ui").Covers("REPO-1.1.8").
+			When(spec.Post("/repositories").WithForm("repo", "Acme/UI")).
+			Then("the connected repository appears and the field is empty").ExpectStatus(http.StatusOK).
+			ExpectFacts(contract.RepositoryConnected{FullName: "acme/ui"}).
+			ExpectElement(`#repositories li[data-repository="acme/ui"]`).ExpectElement(`input#repo`).ExpectNoElement(`input#repo[value]:not([value=""])`)
 	})
 
 	f.Run("the connect field suggests repositories", func(s *extensions.Scenario) {
@@ -115,6 +148,15 @@ func TestConnectRepository(t *testing.T) {
 			ExpectNoElement(`#repositories-panel [role="alert"]`)
 	})
 
+	f.RunOverlap("overlapping requests to connect a repository", func(s *extensions.Overlap) {
+		s.Covers("REPO-1.4.3").
+			GivenGitHubSees("acme/api").
+			WhenSubmittedTwice(spec.Post("/repositories").WithForm("repo", "acme/api")).
+			Then("both requests succeed and the repository is connected once").
+			ExpectBothAnswered(http.StatusOK).
+			ExpectOneFact(contract.RepositoryConnected{FullName: "acme/api"})
+	})
+
 	f.Run("connect a repository with every allowed character", func(s *extensions.Scenario) {
 		s.GivenGitHubSees("acme-co/api_v2.js").
 			Covers("REPO-1.2.1", "REPO-1.5.2", "REPO-2.3.1").
@@ -128,7 +170,7 @@ func TestConnectRepository(t *testing.T) {
 	})
 
 	f.Run("connect a repository the app is not installed on", func(s *extensions.Scenario) {
-		s.Covers("REPO-1.3.1", "REPO-1.3.2", "REPO-2.3.1").
+		s.Covers("REPO-1.3.1", "REPO-1.3.2", "REPO-1.1.5", "REPO-2.3.1").
 			Given(contract.RepositoryConnected{FullName: "acme/web"}).
 			When(spec.Post("/repositories").WithForm("repo", "acme/api")).
 			Then("the request is rejected and nothing is connected").
@@ -137,12 +179,13 @@ func TestConnectRepository(t *testing.T) {
 			ExpectElement(extensions.UpdatedBlock).
 			ExpectNoElement(extensions.WholePage).
 			ExpectElement(`#repositories-panel li[data-repository="acme/web"]`).
-			ExpectText(`#repositories-panel [role="alert"]`, "The app is not installed on this repository")
+			ExpectElement(invalidRepo).
+			ExpectText(`#repositories-panel #repo-error [role="alert"]`, "The app is not installed on this repository")
 	})
 
 	f.Run("connect a repository GitHub forbids", func(s *extensions.Scenario) {
 		s.GivenGitHubAnswers(http.StatusForbidden, "X-RateLimit-Remaining", "4999").
-			Covers("REPO-1.3.1", "REPO-1.3.2", "REPO-2.3.1").
+			Covers("REPO-1.3.1", "REPO-1.3.2", "REPO-1.1.5", "REPO-2.3.1").
 			Given(contract.RepositoryConnected{FullName: "acme/web"}).
 			When(spec.Post("/repositories").WithForm("repo", "acme/api")).
 			Then("the request is rejected and nothing is connected").
@@ -151,7 +194,8 @@ func TestConnectRepository(t *testing.T) {
 			ExpectElement(extensions.UpdatedBlock).
 			ExpectNoElement(extensions.WholePage).
 			ExpectElement(`#repositories-panel li[data-repository="acme/web"]`).
-			ExpectText(`#repositories-panel [role="alert"]`, "The app is not installed on this repository")
+			ExpectElement(invalidRepo).
+			ExpectText(`#repositories-panel #repo-error [role="alert"]`, "The app is not installed on this repository")
 	})
 
 	f.Run("the bare address opens the repositories page", func(s *extensions.Scenario) {
@@ -182,7 +226,7 @@ func TestConnectRepository(t *testing.T) {
 	} {
 		f.Run("connect a repository GitHub moved with "+strconv.Itoa(status), func(s *extensions.Scenario) {
 			s.GivenGitHubMovedRepository(status).
-				Covers("REPO-1.12.1", "REPO-1.11.1", "REPO-2.3.1").
+				Covers("REPO-1.12.1", "REPO-1.1.5", "REPO-1.11.1", "REPO-2.3.1").
 				Given(contract.RepositoryConnected{FullName: "acme/web"}).
 				When(spec.Post("/repositories").WithForm("repo", "acme/api")).
 				Then("the redirect is not followed and nothing is connected").
@@ -191,7 +235,8 @@ func TestConnectRepository(t *testing.T) {
 				ExpectElement(extensions.UpdatedBlock).
 				ExpectNoElement(extensions.WholePage).
 				ExpectElement(`#repositories-panel li[data-repository="acme/web"]`).
-				ExpectText(`#repositories-panel [role="alert"]`, "GitHub moved this repository. Enter its current name.").
+				ExpectElement(invalidRepo).
+				ExpectText(`#repositories-panel #repo-error [role="alert"]`, "GitHub moved this repository. Enter its current name.").
 				Expect(s.GitHubAsked("acme/api"))
 		})
 	}
@@ -242,11 +287,11 @@ func TestConnectRepository(t *testing.T) {
 	}
 
 	for _, name := range []string{"acmeapi", "/api", "acme/", "acme/api/extra", "", "ac me/api", "acme/ap i", "acme /api", "acme/ api", "   ",
-		"acme/api?x", "acme/a#b", "acme/a%20b", "acme_co/api", "acmé/api", "acme/..",
+		"acme/api?x", "acme/a#b", "acme/a%20b", "acme_co/api", "acmé/api", "acme/.", "acme/..",
 	} {
 		f.Run("reject malformed repository name "+strconv.Quote(name), func(s *extensions.Scenario) {
 			s.GivenGitHubSees(name).
-				Covers("REPO-1.5.1", "REPO-1.5.2", "REPO-2.3.1").
+				Covers("REPO-1.5.1", "REPO-1.5.2", "REPO-1.1.5", "REPO-2.3.1").
 				Given(contract.RepositoryConnected{FullName: "acme/web"}).
 				When(spec.Post("/repositories").WithForm("repo", name)).
 				Then("the request is rejected and GitHub is not asked").
@@ -255,7 +300,8 @@ func TestConnectRepository(t *testing.T) {
 				ExpectElement(extensions.UpdatedBlock).
 				ExpectNoElement(extensions.WholePage).
 				ExpectElement(`#repositories-panel li[data-repository="acme/web"]`).
-				ExpectText(`#repositories-panel [role="alert"]`, "Enter the repository as owner/name").
+				ExpectElement(invalidRepo).
+				ExpectText(`#repositories-panel #repo-error [role="alert"]`, "Enter the repository as owner/name").
 				Expect(s.GitHubNotAsked())
 		})
 	}
@@ -308,7 +354,7 @@ func TestConnectRepository(t *testing.T) {
 
 	f.Run("connect while GitHub rejects the token", func(s *extensions.Scenario) {
 		s.GivenGitHubRejectsToken().
-			Covers("REPO-1.8.1", "REPO-1.8.2", "REPO-1.11.1", "REPO-2.3.1").
+			Covers("REPO-1.8.1", "REPO-1.8.2", "REPO-1.8.3", "REPO-1.11.1", "REPO-2.3.1").
 			Given(contract.RepositoryConnected{FullName: "acme/web"}).
 			When(spec.Post("/repositories").WithForm("repo", "acme/api")).
 			Then("the request fails and nothing is connected").
@@ -317,6 +363,7 @@ func TestConnectRepository(t *testing.T) {
 			ExpectElement(extensions.UpdatedBlock).
 			ExpectNoElement(extensions.WholePage).
 			ExpectElement(`#repositories-panel li[data-repository="acme/web"]`).
+			ExpectText(`#repositories-panel [role="alert"] button[data-open-settings]`, "setup").
 			ExpectText(`#repositories-panel [role="alert"]`, "GitHub rejected the app. Check the GitHub App in setup.").
 			Expect(s.GitHubAsked("acme/api"))
 	})
@@ -329,7 +376,7 @@ func TestConnectRepository(t *testing.T) {
 	} {
 		f.Run("connect while GitHub fails with "+strconv.Itoa(status), func(s *extensions.Scenario) {
 			s.GivenGitHubAnswers(status).
-				Covers("REPO-1.9.1", "REPO-1.11.1", "REPO-2.3.1").
+				Covers("REPO-1.9.1", "REPO-1.1.6", "REPO-1.11.1", "REPO-2.3.1").
 				Given(contract.RepositoryConnected{FullName: "acme/web"}).
 				When(spec.Post("/repositories").WithForm("repo", "acme/api")).
 				Then("the request fails and nothing is connected").
@@ -338,6 +385,7 @@ func TestConnectRepository(t *testing.T) {
 				ExpectElement(extensions.UpdatedBlock).
 				ExpectNoElement(extensions.WholePage).
 				ExpectElement(`#repositories-panel li[data-repository="acme/web"]`).
+				ExpectNoElement(`input[name="repo"][aria-invalid="true"]`).
 				ExpectText(`#repositories-panel [role="alert"]`, "Could not check access: GitHub failed. Try again later.").
 				Expect(s.GitHubAsked("acme/api"))
 		})
@@ -384,6 +432,24 @@ func TestConnectRepository(t *testing.T) {
 			ExpectText(`#repositories li[data-repository="acme/web"]`, "acme/web every 1 h, at most 12 open Run now Sweep now Disconnect Settings").
 			ExpectText(`#repositories li[data-repository="acme/api"]`, "acme/api every 1 h, at most 12 open Run now Sweep now Disconnect Settings").
 			ExpectNoElement(`#repositories li[data-repository="acme/old"]`)
+	})
+
+	f.Run("repository actions identify their repository", func(s *extensions.Scenario) {
+		const api = "acme/customer-account-administration-and-notifications-api"
+		const web = "acme/customer-account-administration-and-notifications-web"
+		s.Covers("REPO-2.1.4").
+			Given(contract.RepositoryConnected{FullName: api}, contract.RepositoryConnected{FullName: web}).
+			When(spec.Get("/repositories")).
+			Then("each action names the full repository it acts on").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts()
+		for _, name := range []string{api, web} {
+			row := `#repositories li[data-repository="` + name + `"] `
+			s.ExpectElement(row + `button[hx-post="/repositories/` + name + `/run"][aria-label="Run now for ` + name + `"]`).
+				ExpectElement(row + `button[hx-post="/repositories/` + name + `/sweep"][aria-label="Sweep now for ` + name + `"]`).
+				ExpectElement(row + `button[hx-post="/repositories/` + name + `/disconnect"][aria-label="Disconnect ` + name + `"]`).
+				ExpectElement(row + `a[href="/repositories/` + name + `/settings"][aria-label="Settings for ` + name + `"]`)
+		}
 	})
 
 	f.Run("repositories page lists newest connections first", func(s *extensions.Scenario) {
@@ -518,6 +584,15 @@ func TestConnectRepository(t *testing.T) {
 			ExpectElement(extensions.UpdatedBlock).
 			ExpectNoElement(extensions.WholePage).
 			ExpectNoElement(`#repositories-panel li[data-repository="acme/api"]`)
+	})
+
+	f.RunOverlap("overlapping requests to disconnect a repository", func(s *extensions.Overlap) {
+		s.Covers("REPO-3.3.2").
+			Given(contract.RepositoryConnected{FullName: "acme/api"}).
+			WhenSubmittedTwice(spec.Post("/repositories/acme/api/disconnect")).
+			Then("both requests succeed and the repository is disconnected once").
+			ExpectBothAnswered(http.StatusOK).
+			ExpectOneFact(contract.RepositoryDisconnected{FullName: "acme/api"})
 	})
 
 	f.Run("disconnect an already disconnected repository", func(s *extensions.Scenario) {

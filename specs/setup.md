@@ -19,8 +19,8 @@ printed only in `gc`'s output, proves the person in the browser is the one who s
 
 ## Glossary
 
-**Setup page** — `/setup`. Before the login is saved it holds only the login step; afterwards it
-is an admin page with every step.
+**Setup page** — `/setup`. Before the login is saved it holds only the login step. Afterwards it
+is an admin page until setup is done, then redirects to `/repositories`.
 
 **Setup request** — the setup page, a login save, a GitHub App start, a return from GitHub, and an
 OpenAI key save: every request whose path is `/setup` or starts with `/setup/`.
@@ -32,6 +32,9 @@ no sidebar.
 "Login", `[data-progress="github"]` "GitHub App", and `[data-progress="openai"]` "OpenAI key".
 Each line has `data-state`: `done` for a step that is done, `current` for the first step that is
 not, and `todo` for the rest; each state has its own color.
+
+**Field error** — the rejected input alone has `autofocus` and `aria-invalid="true"`. Its
+`aria-describedby` points to `#form-error` inside the alert, then to its usual hint, if any.
 
 **Sidebar** — the navigation the admin pages share once setup is done: `aside nav` with the links
 "Repositories", "Runs", and "Pull requests", then, at the bottom, the account button that opens
@@ -65,7 +68,8 @@ across GitHub.
 
 **GitHub App** — the app's ID, its slug, its private key, and its webhook secret, saved together.
 
-**Setup done** — a login, a GitHub App, and an OpenAI key are saved.
+**Setup done** — a login, a GitHub App, and an OpenAI key are saved, and the app is known to be
+installed (SETUP-3.3).
 
 **Secret** — a value `gc` keeps in its secret store (STORE-3 of the
 [journal storage contract](journal-storage.md)): the password, the app's private key and webhook
@@ -131,18 +135,37 @@ SETUP-1.2.4 says, and once a login is saved it answers as SETUP-1.2.6 says.
 SETUP-1.2.9. A login save that saves the login also starts a session (ACCESS-1.3.2), so the
 operator goes on with setup without signing in.
 
+SETUP-1.2.10. If two valid first login saves without credentials overlap, only the first to save
+answers 303, writes `LoginSaved`, and starts a session. The other answers 401 without changing the
+login, writing a fact, or starting a session.
+
+SETUP-1.2.11. The setup code input has focus, a text keyboard and `autocomplete="one-time-code"`.
+Its hint `#setup-code-hint` says "Find the 8-character code in the startup logs for gc. Enter or
+paste it to continue automatically."
+
+SETUP-1.2.12. A wrong or missing setup code is a field error on `code`.
+
+SETUP-1.2.13. After the code is accepted, the page says "Create the login you’ll use to manage gc."
+The required fields are labeled "User" and "Password", with `autocomplete="username"` and
+`autocomplete="new-password"`. User has focus. Password has `minlength="12"` and a visible hint
+"Use at least 12 characters."
+
+SETUP-1.2.14. A rejected login with the right code has a field error on `user` if it is empty
+after trimming, otherwise on `password`.
+
 ### SETUP-2. The setup page
 
 #### SETUP-2.1. The steps
 
 SETUP-2.1.1. With a login saved and setup not done, the setup page answers 200 with "Setup" in
-`h1`. Its steps are `#setup [data-step="github"]` and `[data-step="openai"]`, in that order; a step
-that is done has `data-done`.
+`h1`. The progress bar lists GitHub App before OpenAI key. Only the step on screen is in `#setup`:
+`[data-step="github"]` or `[data-step="openai"]`. A completed step shown again has `data-done`.
 
 SETUP-2.1.2. Once saved, the login is not a step on the setup page: there is nothing more to do
 with it.
 
-SETUP-2.1.3. Opening the setup page writes nothing.
+SETUP-2.1.3. Opening the setup page writes nothing unless it discovers an installation
+(SETUP-3.3.2).
 
 #### SETUP-2.2. The wizard
 
@@ -152,8 +175,8 @@ sidebar. Before the login is saved, the progress bar has the login as the curren
 SETUP-2.2.2. The wizard shows one step at a time: `#setup` holds the current step, with
 `data-current` and its form, unless the operator went back (SETUP-2.2.5).
 
-SETUP-2.2.3. The OpenAI step in the wizard holds only its form: the app is installed in the GitHub
-step before it (SETUP-3.3).
+SETUP-2.2.3. The OpenAI step in the wizard shows the key form, not the GitHub App form or the
+installation link. The app is installed in the GitHub step (SETUP-3.3).
 
 SETUP-2.2.4. Once setup is done, the setup page answers with a redirect (303) to `/repositories`:
 from then on, what setup saved is changed in the settings dialog.
@@ -163,6 +186,9 @@ SETUP-2.2.5. The operator can go back. In the wizard, the OpenAI step has the li
 it is done and is not the login; otherwise the parameter is ignored. The GitHub step shown this way
 holds the saved app as SETUP-3.2.4 says and the link `#setup-next` "Next" to `/setup`. The progress
 bar is the same either way.
+
+SETUP-2.2.6. In the progress bar, `aria-current="step"` marks only the step on screen, even
+when the operator went back.
 
 ### SETUP-3. The GitHub App
 
@@ -196,6 +222,18 @@ error "Enter the organization as it appears in its GitHub address".
 
 SETUP-3.1.6. A start sent from another site is refused like a connect request (REPO-5.1).
 
+SETUP-3.1.7. Public address is a required URL field. Its hint says "Use the address where GitHub
+can reach gc to deliver webhooks."
+
+SETUP-3.1.8. A rejected address is a field error on `public_url`.
+
+SETUP-3.1.9. A rejected organization is a field error on `organization`.
+
+SETUP-3.1.10. On a field error in "Replace the app", that section stays open.
+
+SETUP-3.1.11. The manifest page introduces the permissions with "Review GitHub App access" and
+"On GitHub, choose a name for the app and confirm these permissions and events."
+
 #### SETUP-3.2. Coming back from GitHub
 
 SETUP-3.2.1. `GET /setup/github/callback` with the `state` of the latest start and a `code` asks
@@ -226,11 +264,12 @@ should work on. GitHub brings you back here.", the link `#setup-install` "Instal
 GitHub's `/apps/SLUG/installations/new`, and the link `#setup-check-install` "Check again" to
 `/setup`. The manifest sends GitHub back to `/setup` after an installation (`setup_url`).
 
-SETUP-3.3.2. While the app is not known to be installed, opening the setup page asks GitHub
+SETUP-3.3.2. With a saved app not yet known to be installed, opening the setup page asks GitHub
 `GET /app/installations` as the app. When GitHub lists an installation, `gc` saves that the app
-is installed and writes `GitHubAppInstalled` with the time; the page then shows the GitHub step
-done, or redirects 303 as SETUP-5.1.3 says when this finishes setup. When GitHub lists none, or
-fails, the page shows the step as SETUP-3.3.1 says and writes nothing.
+is installed and writes `GitHubAppInstalled` with the time; the progress bar then marks GitHub
+done and the wizard shows the OpenAI step, or redirects 303 as SETUP-5.1.3 says when this
+finishes setup. When GitHub lists none or fails, the page shows the step as SETUP-3.3.1 says
+and writes nothing.
 
 SETUP-3.3.3. A new app from GitHub (SETUP-3.2.1) replaces what is known about the installation:
 it is not installed until GitHub lists an installation of it.
@@ -260,8 +299,8 @@ SETUP-4.1.5. A save sent from another site is refused like a connect request (RE
 
 SETUP-4.1.6. Before saving, `gc` checks the key: it asks `GET /models` with the key as a bearer
 token, at the base URL sent in `openai_base_url` when it is not empty, at the OpenAI Base URL in
-effect when the request has no such field and one is set, and at the OpenAI API otherwise. The
-check sends nothing else.
+effect when the request has no such field and one is set, and at the OpenAI API otherwise
+(RUN-1.10 of the [launch contract](launch.md)). The check sends nothing else.
 
 SETUP-4.1.7. When the address answers 401 or 403, the save saves nothing and answers 422 with the
 setup page on the OpenAI step and the error "OpenAI did not accept this key. Check that you copied
@@ -277,6 +316,16 @@ OpenAI step, the error "Enter an absolute http or https URL without credentials,
 fragment", and the field keeping what the operator entered. When the key is saved and the
 normalized base URL differs from the value in effect, the save also writes `SettingsChanged` with
 it, before `OpenAIKeySaved`; an empty field so goes back to OpenAI's own endpoint.
+
+SETUP-4.1.10. The key field is required with `autocomplete="off"`. Its hint explains where the key
+goes: "gc checks the key at the Base URL below, or with OpenAI if you leave it blank." Base URL
+is an optional URL field.
+
+SETUP-4.1.11. An empty or rejected key is a field error on `openai_api_key`.
+
+SETUP-4.1.12. An invalid base URL is a field error on `openai_base_url`.
+
+SETUP-4.1.13. A failure to reach the service marks neither field invalid.
 
 ### SETUP-5. Until setup is done
 
@@ -297,3 +346,6 @@ that finishes setup (SETUP-3.3.2).
 
 SETUP-5.1.4. The repositories page with `setup=done` says in `[role="status"]` "Setup is done.
 Connect a repository to start." Without it, the page has no such status.
+
+SETUP-5.1.5. Pages with the sidebar have a "Skip to content" link before the navigation targeting
+`main#content[tabindex="-1"]` so keyboard users can reach the page directly.

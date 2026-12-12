@@ -266,6 +266,21 @@ func TestMergePullRequests(t *testing.T) {
 			ExpectFacts(open.Snapshot("acme/api", 7), testState, observed(contract.RequiredCheck{Name: "test"}))
 	})
 
+	f.Run("a sweep observes every attempt of the same check", func(s *extensions.Scenario) {
+		retry := test
+		retry.ID++
+		retry.Conclusion = "failure"
+		s.Covers("MERGE-2.3.6").
+			Given(connected, created).
+			GivenPullOnGitHub("acme/api", 7, open).
+			GivenCheckRunsOnGitHub("acme/api", "abc123", retry, test).
+			WhenSwept().
+			Then("both attempts are recorded, not just the latest").
+			ExpectFacts(open.Snapshot("acme/api", 7),
+				contract.CheckRunStateChanged{Repository: "acme/api", Number: 7, CheckRun: retry},
+				testState, observed(contract.RequiredCheck{Name: "test"}))
+	})
+
 	f.Run("a sweep observes the checks again when nothing changed", func(s *extensions.Scenario) {
 		s.Covers("MERGE-2.3.2").
 			Given(connected, created, open.Snapshot("acme/api", 7), testState).
@@ -274,6 +289,18 @@ func TestMergePullRequests(t *testing.T) {
 			WhenSwept().
 			Then("only the observation is written").
 			ExpectFacts(observed(contract.RequiredCheck{Name: "test"}))
+	})
+
+	f.Run("a sweep sees a duplicate and a late running attempt", func(s *extensions.Scenario) {
+		running := test
+		running.Status, running.Conclusion, running.CompletedAt = "in_progress", "", time.Time{}
+		s.Covers("MERGE-2.3.2").
+			Given(connected, created, open.Snapshot("acme/api", 7)).
+			GivenPullOnGitHub("acme/api", 7, open).
+			GivenCheckRunsOnGitHub("acme/api", "abc123", test, test, running).
+			WhenSwept().
+			Then("the completed state is recorded once before the observation").
+			ExpectFacts(testState, observed(contract.RequiredCheck{Name: "test"}))
 	})
 
 	f.Run("a required check that names its app", func(s *extensions.Scenario) {
@@ -285,6 +312,21 @@ func TestMergePullRequests(t *testing.T) {
 			WhenSwept().
 			Then("the observation carries the app").
 			ExpectFacts(observed(contract.RequiredCheck{Name: "ci/build", AppID: 15368}))
+	})
+
+	f.Run("required checks with and without an app", func(s *extensions.Scenario) {
+		s.Covers("MERGE-2.3.4").
+			Given(connected, created, open.Snapshot("acme/api", 7)).
+			GivenPullOnGitHub("acme/api", 7, open).
+			GivenRequiredCheckApps("ci/build", "ci/test").
+			GivenRequiredChecks("lint", "ci/build", "docs").
+			GivenCheckRunsOnGitHub("acme/api", "abc123").
+			WhenSwept().
+			Then("the observation keeps both lists in order and names ci/build only once with its app").
+			ExpectFacts(observed(
+				contract.RequiredCheck{Name: "ci/build", AppID: 15368}, contract.RequiredCheck{Name: "ci/test", AppID: 15368},
+				contract.RequiredCheck{Name: "lint"}, contract.RequiredCheck{Name: "docs"},
+			))
 	})
 
 	f.Run("the checks are observed before the merge decision", func(s *extensions.Scenario) {
@@ -329,6 +371,60 @@ func TestMergePullRequests(t *testing.T) {
 				WhenSwept().
 				Then("no check fact is written").
 				ExpectFacts(open.Snapshot("acme/api", 7))
+		})
+	}
+
+	for _, tt := range []struct{ name, body string }{
+		{"without a total", `{"check_runs":[]}`},
+		{"without a list", `{"total_count":0}`},
+		{"with a null list", `{"total_count":0,"check_runs":null}`},
+		{"with a negative total", `{"total_count":-1,"check_runs":[]}`},
+	} {
+		f.Run("a check run page "+tt.name, func(s *extensions.Scenario) {
+			s.Covers("MERGE-2.3.7").
+				Given(connected, mergeOn, created).
+				GivenPullOnGitHub("acme/api", 7, open).
+				WhenSweptWithAnswer("/repos/acme/api/commits/abc123/check-runs", tt.body).
+				Then("the incomplete page records no observation and does not prevent the merge").
+				ExpectFacts(open.Snapshot("acme/api", 7),
+					contract.MergeApproved{Repository: "acme/api", Number: 7, HeadSHA: "abc123"},
+					merged.Snapshot("acme/api", 7)).
+				Expect(s.GitHubMerged("acme/api", 7, "abc123"))
+		})
+	}
+
+	f.Run("a check run page mixes heads", func(s *extensions.Scenario) {
+		other := test
+		other.ID, other.HeadSHA = 10, "def456"
+		s.Covers("MERGE-2.3.8").
+			Given(connected, mergeOn, created).
+			GivenPullOnGitHub("acme/api", 7, open).
+			GivenCheckRunsOnGitHub("acme/api", "abc123", test, other).
+			WhenSwept().
+			Then("neither run nor the observation is recorded, and the merge goes ahead").
+			ExpectFacts(open.Snapshot("acme/api", 7),
+				contract.MergeApproved{Repository: "acme/api", Number: 7, HeadSHA: "abc123"},
+				merged.Snapshot("acme/api", 7)).
+			Expect(s.GitHubMerged("acme/api", 7, "abc123"))
+	})
+
+	for _, tt := range []struct{ name, body string }{
+		{"a null branch", `null`},
+		{"an empty response object", `{}`},
+		{"the wrong branch", `{"name":"release","protection":{"required_status_checks":{"contexts":["test"]}}}`},
+		{"an unnamed check", `{"name":"main","protection":{"required_status_checks":{"checks":[{"app_id":1}]}}}`},
+		{"a null context", `{"name":"main","protection":{"required_status_checks":{"contexts":[null]}}}`},
+	} {
+		f.Run("branch protection with "+tt.name, func(s *extensions.Scenario) {
+			s.Covers("MERGE-2.3.9").
+				Given(connected, mergeOn, created).
+				GivenPullOnGitHub("acme/api", 7, open).
+				GivenCheckRunsOnGitHub("acme/api", "abc123", test).
+				WhenSweptWithAnswer("/repos/acme/api/branches/main", tt.body).
+				Then("the base branch is unreadable, with no check facts or merge").
+				ExpectFacts(open.Snapshot("acme/api", 7),
+					contract.MergeDeclined{Repository: "acme/api", Number: 7, Reason: "GitHub did not give the base branch"}).
+				Expect(s.GitHubMergedNothing())
 		})
 	}
 
@@ -422,6 +518,50 @@ func TestMergePullRequests(t *testing.T) {
 			Then("nothing is written").
 			ExpectFacts()
 	})
+
+	f.Run("an older green read of a draft", func(s *extensions.Scenario) {
+		draft := with(func(p *extensions.PullOnGitHub) { p.Draft = true; p.UpdatedAt = extensions.PullMergedAt })
+		s.Covers("MERGE-2.2.6").
+			Given(connected, mergeOn, created, draft.Snapshot("acme/api", 7)).
+			GivenPullOnGitHub("acme/api", 7, open).
+			GivenCheckRunsOnGitHub("acme/api", "abc123", test).
+			WhenSwept().
+			Then("the older read gives no observation or approval and the draft stays open").
+			ExpectFacts(contract.MergeDeclined{Repository: "acme/api", Number: 7, Reason: "GitHub did not give the PR"}).
+			Expect(s.GitHubMergedNothing())
+	})
+
+	f.Run("a PR retargeted while checks are read", func(s *extensions.Scenario) {
+		retargeted := with(func(p *extensions.PullOnGitHub) { p.Base = "release" }).Snapshot("acme/api", 7)
+		s.Covers("MERGE-2.2.7").
+			Given(connected, mergeOn, created).
+			GivenPullOnGitHub("acme/api", 7, open).
+			GivenCheckRunsOnGitHub("acme/api", "abc123", test).
+			WhenSweptWithChangeDuringChecks(retargeted).
+			Then("the old base's checks are not recorded or used to merge the retargeted PR").
+			ExpectFacts(open.Snapshot("acme/api", 7), retargeted,
+				contract.MergeDeclined{Repository: "acme/api", Number: 7, Reason: "GitHub did not give the PR"}).
+			Expect(s.GitHubMergedNothing())
+	})
+
+	for _, tt := range []struct {
+		name   string
+		change func(*extensions.PullOnGitHub)
+	}{
+		{"an empty head", func(p *extensions.PullOnGitHub) { p.Head = "" }},
+		{"an empty base", func(p *extensions.PullOnGitHub) { p.Base = "" }},
+		{"a non-boolean mergeable value", func(p *extensions.PullOnGitHub) { p.Mergeable = `"true"` }},
+	} {
+		f.Run("a PR read with "+tt.name, func(s *extensions.Scenario) {
+			s.Covers("MERGE-2.2.3").
+				Given(connected, mergeOn, created).
+				GivenPullOnGitHub("acme/api", 7, with(tt.change)).
+				WhenSwept().
+				Then("the merge is declined, with no state").
+				ExpectFacts(contract.MergeDeclined{Repository: "acme/api", Number: 7, Reason: "GitHub did not give the PR"}).
+				Expect(s.GitHubMergedNothing())
+		})
+	}
 
 	f.Run("a PR that GitHub does not give", func(s *extensions.Scenario) {
 		s.Covers("MERGE-2.2.3").
@@ -537,6 +677,109 @@ func TestMergePullRequests(t *testing.T) {
 			Expect(s.GitHubReadPR("acme/api", 7, 4)).
 			Expect(s.GitHubMerged("acme/api", 7, "abc123"))
 	})
+
+	for _, tt := range []struct {
+		name, base string
+	}{
+		{"a PR retargeted", "release"},
+		{"branch protection removed", "main"},
+	} {
+		f.Run(tt.name+" while gc waits", func(s *extensions.Scenario) {
+			checking := with(func(p *extensions.PullOnGitHub) { p.Mergeable = "null" })
+			ready := with(func(p *extensions.PullOnGitHub) { p.Base = tt.base })
+			s.Covers("MERGE-3.1.6").
+				Given(connected, mergeOn, created).
+				GivenPullOnGitHub("acme/api", 7, checking).
+				GivenCheckRunsOnGitHub("acme/api", "abc123").
+				WhenSweptWithChangeAfter(time.Second, func() {
+					s.GivenPullOnGitHub("acme/api", 7, ready).GivenRequiredChecks()
+				}).
+				Then("the base no longer requires checks and the PR is not merged").
+				ExpectFacts(
+					checking.Snapshot("acme/api", 7), observed(contract.RequiredCheck{Name: "test"}),
+					ready.Snapshot("acme/api", 7), observed(),
+					contract.MergeDeclined{Repository: "acme/api", Number: 7, Reason: "no required checks"},
+				).
+				Expect(s.GitHubAsked("acme/api",
+					"acme/api/pulls/7", "acme/api/branches/main", "acme/api/commits/abc123/check-runs",
+					"acme/api/pulls/7", "acme/api/branches/"+tt.base, "acme/api/commits/abc123/check-runs",
+				)).
+				Expect(s.GitHubMergedNothing())
+		})
+	}
+
+	f.Run("an older green retry while gc waits", func(s *extensions.Scenario) {
+		checking := with(func(p *extensions.PullOnGitHub) { p.Mergeable = "null"; p.UpdatedAt = extensions.PullMergedAt })
+		s.Covers("MERGE-3.1.8").
+			Given(connected, mergeOn, created).
+			GivenPullOnGitHub("acme/api", 7, checking).
+			WhenSweptWithChangeAfter(time.Second, func() { s.GivenPullOnGitHub("acme/api", 7, open) }).
+			Then("all four older reads count as failed retries").
+			ExpectFacts(checking.Snapshot("acme/api", 7),
+				contract.MergeDeclined{Repository: "acme/api", Number: 7, Reason: "GitHub is still checking"}).
+			Expect(s.GitHubReadPR("acme/api", 7, 5)).
+			Expect(s.GitHubMergedNothing())
+	})
+
+	f.Run("a PR closed while gc waits", func(s *extensions.Scenario) {
+		checking := with(func(p *extensions.PullOnGitHub) { p.CheckingReads = 1 })
+		unknown := with(func(p *extensions.PullOnGitHub) { p.Mergeable = "null" })
+		closed := merged.Snapshot("acme/api", 7)
+		s.Covers("MERGE-2.2.4").
+			Given(connected, mergeOn, created).
+			GivenPullOnGitHub("acme/api", 7, checking).
+			GivenSweepRequestedAt("acme/api", "10:30").
+			GivenFactWrittenAt("10:30:01", closed).
+			WhenRunning("10:29", 2*time.Minute).
+			Then("the closed PR gets no decision or merge").
+			ExpectFacts(contract.SweepRequested{Repository: "acme/api"}, unknown.Snapshot("acme/api", 7), closed).
+			Expect(s.GitHubMergedNothing())
+	})
+
+	f.Run("a PR pushed while gc waits", func(s *extensions.Scenario) {
+		checking := with(func(p *extensions.PullOnGitHub) { p.Mergeable = "null" })
+		pushed := with(func(p *extensions.PullOnGitHub) { p.Head = "def456"; p.MergeableState = "blocked" })
+		failed := testState
+		failed.CheckRun.HeadSHA, failed.CheckRun.Conclusion = pushed.Head, "failure"
+		latest := observed(contract.RequiredCheck{Name: "test"})
+		latest.HeadSHA = pushed.Head
+		s.Covers("MERGE-2.3.5").
+			Given(connected, mergeOn, created).
+			GivenPullOnGitHub("acme/api", 7, checking).
+			GivenCheckRunsOnGitHub("acme/api", pushed.Head, failed.CheckRun).
+			WhenSweptWithChangeAfter(time.Second, func() {
+				s.GivenPullOnGitHub("acme/api", 7, pushed)
+			}).
+			Then("the failed check is recorded for the new head before the decline").
+			ExpectFacts(
+				checking.Snapshot("acme/api", 7), pushed.Snapshot("acme/api", 7), failed, latest,
+				contract.MergeDeclined{Repository: "acme/api", Number: 7, Reason: "required checks have not passed"},
+			).
+			Expect(s.GitHubMergedNothing())
+	})
+
+	for _, tt := range []struct {
+		name   string
+		change contract.Fact
+	}{
+		{"turn merging off", contract.RepositorySettingsChanged{Repository: "acme/api", Pace: 1, Limit: 12, At: at("10:30")}},
+		{"disconnect the repository", contract.RepositoryDisconnected{FullName: "acme/api"}},
+	} {
+		f.Run(tt.name+" while gc waits", func(s *extensions.Scenario) {
+			checking := with(func(p *extensions.PullOnGitHub) { p.CheckingReads = 1 })
+			unknown := with(func(p *extensions.PullOnGitHub) { p.Mergeable = "null" })
+			s.Covers("MERGE-3.1.7").
+				Given(connected, mergeOn, created).
+				GivenPullOnGitHub("acme/api", 7, checking).
+				GivenSweepRequestedAt("acme/api", "10:30").
+				GivenFactWrittenAt("10:30:01", tt.change).
+				WhenRunning("10:29", 2*time.Minute).
+				Then("the wait ends without a merge decision or a merge").
+				ExpectFacts(contract.SweepRequested{Repository: "acme/api"}, unknown.Snapshot("acme/api", 7), tt.change).
+				Expect(s.GitHubReadPR("acme/api", 7, 1)).
+				Expect(s.GitHubMergedNothing())
+		})
+	}
 
 	f.Run("a PR GitHub is still checking after the waiting", func(s *extensions.Scenario) {
 		checking := with(func(p *extensions.PullOnGitHub) { p.CheckingReads = 100 })

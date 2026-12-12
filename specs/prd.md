@@ -15,88 +15,66 @@ is right.
 
 ## The system works by two rules
 
-1. **Hourly wake-up** — for repositories whose configured pace has come due: if there are fewer
-   open PRs than the limit, open one PR.
-2. **Every 6 hours** — for each open PR: if it can be merged, merge it; if not, record the
-   reason.
+1. **Hourly wake-up** — for each connected repository whose pace has come due, start one run
+   if no run is working there and the number of open PRs is below the limit.
+2. **Every 6 hours** — before those decisions, refresh each connected repository's open PRs.
+   Where merging is on, merge eligible PRs and record why the others cannot merge.
 
 **We do not fix or close PRs.** A PR that cannot be merged waits for a human: they fix it, merge
 it, or close it, and the screen shows why it is stuck. We do not rerun CI: a flaky test will
 sometimes eat good work, and reruns would bring attempt counters into the system.
 
-The volume threshold is the only limit on production. A stuck PR keeps its place until a human
-closes it, so a repository full of stuck PRs gets no new ones: the system becomes quieter, not
-noisier.
+A stuck PR keeps its place until it is merged or closed, so a repository full of stuck PRs
+gets no new ones: the system becomes quieter, not noisier.
 
 ---
 
 ## 1. Start new work
 
-**Trigger:** the due tick after the hourly wake-up. The pace is set as a whole number of hours.
-Saving a new pace starts a new interval; saving does not itself trigger a decision.
+**Trigger:** a wake-up when the repository is due, or the operator pressing "Run now". Saving a
+new pace starts a new interval. A manual request does not move the schedule. A pace of zero means
+manual requests only.
 
-**Admission checks:** there are fewer open PRs than the limit from this tick's settings
-snapshot. The same tick carries a snapshot of the agent settings and the OpenAI Base URL for the
-future run; a task already created does not reread the model, reasoning, prompt, or Base URL
-before running.
+**Admission checks, in order:**
 
-The number of open PRs comes from **our own journal**: we created those PRs and we see when they
-are closed. We do not ask GitHub for it. A pleasant side effect: if a close webhook gets lost,
-the count ends up too high — the system becomes more cautious, not more reckless.
+1. If this repository has an `AgentRunStarted` without its `AgentRunFinished`, write
+   `AdmissionDeclined` with that run's number as `Running`, even if the repository is also full.
+2. Otherwise, count this repository's open PRs in the journal. If the count is at or above the
+   limit, write `AdmissionDeclined` with the count and limit.
+3. Otherwise, write `AdmissionApproved` and start one run. The approval captures the OpenAI Base
+   URL and where to put the report. Changes during the run apply only to later decisions.
 
-**Approval does not reserve a slot.** A slot is taken only by an actually created PR. The time
-Codex works passes between approval and the PR appearing, so the next tick may approve again:
-the 13:00 tick approves, Codex works for 70 minutes, the 14:00 tick approves again. There will be
-13 open with a threshold of 12.
+**Approval does not reserve a slot.** We count PRs with `PrCreated` in the journal unless their
+latest `PrStateChanged` says they are closed. Admission does not ask GitHub for this count.
+If the 13:00 run is still working at 14:00, the 14:00 decision declines because of that run,
+not because of a reserved slot. If the run finishes without a PR, the next decision can approve
+again with the same open count.
 
-This is deliberate: 12 is a health indicator, not a hard limit, and reservation would bring into
-the domain a lifetime the domain cannot end on its own — a crashed process would hold the slot
-forever. Protection against two concurrent runs on the same repository lives in the task
-executor, not in the domain: while a run of the repository works, the executor writes
-`AdmissionDeclined` with that run's number instead of asking admission.
-
-**If allowed:** `AdmissionApproved`, the executor launches Codex, which opens a PR.
-**If not:** `AdmissionDeclined` with the numbers. A decline is always recorded — otherwise the
-screen cannot answer why an hour went by for nothing.
-
-If the agent fails before creating a PR, `AgentRunFinished` is recorded with the repository and
-no PR.
-
-**What the agent looks for:** for now a general prompt; the agent decides on its own what to
-clean up. The prompt lives in the settings.
+Codex looks for a change; `gc` opens a PR if there is one. A run can also finish without a PR,
+including when it fails. Details: the [open pull requests contract](open-pull-requests.md).
 
 ## 2. Bring a PR to merge
 
-**Trigger:** a tick every 6 hours.
+**Trigger:** a sweep every six hours, or "Sweep now" for one repository. Even with merging off
+(the default), `gc` reads the PRs and observes their checks. A closed PR frees its place and
+gets no merge decision.
 
-Before deciding, the executor obtains one terminal result of the current `sweepId` for each open
-PR: either a full evidence snapshot or a decline because the lookup was incomplete.
+**The merge gate** uses the current PR and its base branch on GitHub. With merging on, a missing
+PR or base branch response means a decline. An open PR must not be a draft, its base must have
+required checks, and GitHub must report `mergeable: true` and a `mergeable_state` of `clean`,
+`unstable`, or `has_hooks`. If GitHub is still computing mergeability, `gc` retries as the
+[merge contract](merge-pull-requests.md) specifies.
 
-Before the required-check lookup it rereads the current PR. If GitHub is still computing
-`mergeable` or the head has changed, the fresh snapshot goes into the journal, and checks are
-requested for the head from that response.
+**The checks display is separate from the gate.** A full observation needs both the required
+checks from branch protection and all check-run attempts for the head. If either read fails or
+there are more than 100 runs, the lookup writes neither `CheckRunStateChanged` nor
+`RequiredChecksObserved`.
+A failed or partial check-run read does **not** prevent a merge when the PR and base branch pass
+the gate. A missing base branch does: `gc` cannot establish that any checks are required.
 
-**The merge gate checks four conditions:**
-
-1. The PR is open and not a draft
-2. The head is the same one CI went green on
-3. Required checks have passed
-4. GitHub says `mergeable`
-
-**Required checks are the ones from GitHub branch protection**, not a list of our own in the
-config. Required identity is `context + appId`. Evidence contains the full required inventory
-and all check-run attempts of the current head. For each identity, the latest attempt by
-`createdAt`, then `id`, is normative. `success`, `neutral`, `skipped` pass; other completed
-conclusions fail; incomplete statuses and a missing attempt wait.
-
-If branch protection is not configured and there are no required checks, we do not merge.
-Partial pagination is never treated as a full snapshot. An incomplete lookup blocks merging for
-the current sweep only: the next sweep gathers its own evidence afresh, and until a new snapshot
-is complete the screen keeps showing the last full one.
-
-**If everything checks out:** `MergeApproved`, the effect calls GitHub. Success will arrive as an
-observation. Failure — `MergeFailed`.
-**If not:** `MergeDeclined` with the reason.
+**If approved:** `MergeApproved` records the head SHA. `gc` asks GitHub to squash-merge only
+that SHA and rereads the PR on success. A failed merge writes `MergeFailed`.
+**If declined:** `MergeDeclined` records the reason.
 
 ## 3. Connect a repository
 
@@ -118,7 +96,7 @@ with the instance's webhook secret, so a repository needs no webhook of its own.
 merging, since the sweep requests evidence itself. Details: the
 [webhook contract](receive-webhooks.md).
 
-## 4. Configure the model and key
+## 4. Configure the OpenAI key and Base URL
 
 The operator enters the OpenAI key on the setup page; it is never shown again. Codex runs as a
 process with the key in its own environment and its own `CODEX_HOME`.
@@ -128,7 +106,7 @@ Only the fact that the key was saved goes into the journal, never the key or the
 
 The OpenAI Base URL is an optional setting. A non-empty value is normalized as an absolute
 HTTP(S) URL without credentials, query, or fragment. An empty value means the official OpenAI
-endpoint. The value in effect at the due tick is saved in the task's immutable snapshot and passed
+endpoint. The value in effect at approval is saved in the task's immutable snapshot and passed
 to Codex; a later change affects only future tasks.
 
 ## 5. Configure pace and thresholds
@@ -137,13 +115,11 @@ Settings live on two levels:
 
 | Level | What is configured |
 |---|---|
-| Instance | model and reasoning, agent prompt, optional OpenAI Base URL |
-| Repository | how often we open PRs, maximum open, whether we merge |
+| Instance | optional OpenAI Base URL |
+| Repository | how often we open PRs, maximum open, whether we merge, where to put the report |
 
-Changes take effect **from the next wake-up or sweep**; nothing is recalculated retroactively.
-Every domain tick carries the repository settings snapshot it used. Lowered the threshold from 12
-to 5 while 9 are open — no new ones are opened until it drops to five, but nobody touches the
-ones already open.
+A settings change does not start a run or close a PR. Lower the limit from 12 to 5 while 9 are
+open and no new run is approved until fewer than 5 are open.
 
 There are no roles: the instance has one owner.
 
@@ -155,10 +131,11 @@ This scenario is the reason for having our own screen. It shows the chain:
 what is known  →  what was decided  →  why exactly  →  what next
 ```
 
-The verdict is **recomputed on the fly**: the latest full required inventory for the current head
-is overlaid with newer webhook observations of check runs. An interrupted new sweep does not
-erase the screen's latest full snapshot. "It was red six hours ago" is useless if the test has
-already been fixed. The cost: the verdict shown is a forecast, not a fact.
+The screen shows the last merge decision (or that merging is off) separately from the live
+checks. It recomputes the checks from the latest full observation for the **current head** and
+the latest matching attempts, including webhook updates. An incomplete lookup does not erase that
+observation. Without one for this head, the checks read "unknown". Details: the
+[pull requests page](pull-requests-page.md).
 
 The screen refreshes on its own, without reloading the page by hand: the list polls the server
 and replaces its HTML fragment.
@@ -167,8 +144,7 @@ and replaces its HTML fragment.
 
 ## Facts
 
-Seventeen facts in four groups. The formal types are in `specs/contract`, which is the source of
-truth. Here are meaning and boundaries.
+The formal types in `specs/contract` are the source of truth. Here are meaning and boundaries.
 
 ### Observations from GitHub
 
@@ -176,42 +152,39 @@ truth. Here are meaning and boundaries.
 |---|---|
 | `PrStateChanged` | We saw a PR snapshot, not older than the known one, that differs from it. Carries head, target branch, draft, open, merged, mergeable, creation and update dates. |
 | `CheckRunStateChanged` | We saw a newer check run state. Carries raw data: id, required identity, status, conclusion, and times. Whether it is required is not derived from the webhook. |
-| `RequiredChecksObserved` | We fully obtained the required inventory and all attempts for one PR, head, and `sweepId`. A partial response cannot be this fact. |
+| `RequiredChecksObserved` | We obtained the required checks and all attempts for one PR and head. This fact lists the requirements; the attempts have their own facts. |
 
 `PrStateChanged` and `CheckRunStateChanged` are emitted only for our PRs and only if the
 observation is not older than the known one. The delivery ID drops an exact duplicate at intake,
 `updatedAt` protects against late delivery of an old state, and comparing snapshots protects
 against a duplicate in content.
 
-Webhook observations keep the live screen up to date but do not prove required checks are
-complete. Merging is allowed only on the current sweep's `RequiredChecksObserved`.
+Webhook observations update the checks display. Neither they nor `RequiredChecksObserved`
+replace GitHub's merge state in the merge decision.
 
 ### Our decisions and work results
 
 | Fact | When it occurs |
 |---|---|
-| `PrCreated` | The agent opened a PR. Carries `reportId`, repository, number, branch, and first commit. Triggers reconciliation. |
+| `PrCreated` | `gc` opened a PR. Carries repository and number. Triggers reconciliation. |
 | `AgentRunStarted` | Admission started an agent run. Carries the run number, repository, and start time. |
-| `AgentRunFinished` | An agent run ended. Carries `reportId`, repository, optional PR, outcome, token usage, and, when there is no PR, the agent's explanation. A failure before the PR was created does not invent a number. |
+| `AgentRunFinished` | A run ended. Carries the run number, repository, end time, outcome, token usage, and the PR number, explanation, or failure reason as applicable. |
 | `RunRequested` | The operator pressed "Run now" for a repository; its decision is made at once instead of at the wake-up. |
 | `SweepRequested` | The operator pressed "Sweep now" for a repository; its sweep runs at once instead of at the 6-hour tick. |
-| `AdmissionApproved` | Admission allowed starting new work. |
-| `MergeApproved` | The merge gate of the current `sweepId` allowed the merge. This is a decision, not an accomplished fact. |
+| `AdmissionApproved` | A run was approved with the OpenAI Base URL and report placement in effect at the decision. |
+| `MergeApproved` | The gate approved a specific head SHA. This is a decision, not an accomplished merge. |
 
 A successful merge is not written as a separate fact: it will arrive as an observation. A human
 closed our PR by hand — that is also `PrStateChanged` with `open: false`; `merged` tells a merge
 from a close without merging, whoever did it.
 
-`AdmissionApproved` carries the agent settings from the due tick. It is a snapshot of a specific
-attempt, not a reference to the mutable current settings.
-
 ### Failures and declines
 
 | Fact | When it occurs |
 |---|---|
-| `MergeFailed` | The effect of a specific `sweepId` called GitHub, and the merge did not go through. Carries `reportId`. |
-| `AdmissionDeclined` | The due tick passed, no PR was opened. Carries the reason and the numbers. |
-| `MergeDeclined` | The sweep passed, the PR was not merged. Carries `sweepId` and the reason. |
+| `MergeFailed` | GitHub did not merge the PR. Carries the reason. |
+| `AdmissionDeclined` | No run started. Carries the working run number or the open count and limit. |
+| `MergeDeclined` | The gate declined to merge the PR. Carries the reason. |
 
 ### Connections and settings
 
@@ -219,17 +192,12 @@ attempt, not a reference to the mutable current settings.
 |---|---|
 | `RepositoryConnected` | The operator added `owner/name` in the admin, and the token access check passed. |
 | `RepositoryDisconnected` | The operator removed a repository. No new ticks run for it; past facts remain. |
-| `SettingsChanged` | Model, reasoning, prompt, and optional OpenAI Base URL were saved. |
+| `SettingsChanged` | The optional OpenAI Base URL was saved. |
 | `LoginSaved` | The operator saved the admin login during setup. Carries nothing of the login. |
 | `GitHubAppCreated` | `gc` created its GitHub App through the manifest flow. Carries the app's ID and slug, never its key or webhook secret. |
+| `GitHubAppInstalled` | GitHub listed an installation of the saved app. |
 | `OpenAIKeySaved` | The operator saved the OpenAI key. Carries only the time. |
-| `RepositorySettingsChanged` | Production pace, maximum open, and merging were saved. |
-
-Every report command and its corresponding fact carry a `reportId`. Repeating the same
-`type + reportId` produces nothing. Different report IDs mean different real attempts, even if the
-payload matches, but they do not cancel a command's semantic inapplicability: a second
-`PrCreated` for an already known PR still produces nothing and does not trigger reconciliation
-again.
+| `RepositorySettingsChanged` | Pace, maximum open, merging, and report placement were saved. |
 
 <!-- FLAG: "There are no secrets in the journal" is fully covered by the next sentence ("never reach the journal, tasks, the interface, or logs"). Not cut: it may be a deliberate emphasis. -->
 
@@ -251,5 +219,5 @@ unique associations. Lifecycle actions for PRs and `created`, `rerequested`, `co
 runs are supported; other actions are ignored.
 
 An early check webhook may arrive without a PR association or before `PrCreated`. That is why the
-first accepted `PrCreated` always creates a `ReconcilePr` effect: the system requests the current
-PR and all runs of its head, without relying on the old association.
+system reconciles a new PR right after `PrCreated`: it reads the PR and observes its checks as
+in a sweep, without relying on the old association.

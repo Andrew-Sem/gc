@@ -58,6 +58,21 @@ field `openai_base_url`, filled with the value in effect, with the placeholder
 
 INSTANCE-1.1.5. Opening the dialog writes no facts and asks nothing.
 
+INSTANCE-1.1.6. The "API key" and "Base URL" fields reference persistent hints with
+`aria-describedby`: "Leave blank to keep the saved key." and "Use a trusted OpenAI-compatible
+proxy, or leave blank to use OpenAI."
+
+INSTANCE-1.1.7. `#openai-settings` posts to `/settings` even without htmx.
+
+INSTANCE-1.1.8. The `hx-target` of `#openai-settings` is `closest #settings-panel` so saving
+cannot replace the repository settings behind the dialog.
+
+INSTANCE-1.1.9. The account button has the accessible name "Settings for <login>", including
+when only the avatar is visible.
+
+INSTANCE-1.1.10. Before its settings arrive, `#settings-body` has an `aria-live="polite"` message
+"Loading settings…".
+
 #### INSTANCE-1.2. Saving
 
 INSTANCE-1.2.1. Saving a valid base URL without a key writes `SettingsChanged` with the normalized
@@ -82,6 +97,14 @@ URL as SETUP-4.1.6 says. When the check fails, nothing is saved, and the panel s
 SETUP-4.1.7 (response 422) or SETUP-4.1.8 (response 502), keeping the base URL entered. When it
 passes, the key replaces the saved one, `OpenAIKeySaved` is written with the time after any
 `SettingsChanged`, and the answer is as INSTANCE-1.2.1 says.
+
+INSTANCE-1.2.7. A 422 marks only the rejected field `aria-invalid="true"` and its
+`aria-describedby` names both the hint and the error.
+
+INSTANCE-1.2.9. A 502 marks neither field invalid.
+
+INSTANCE-1.2.8. After a failed save with a new key, the key field is empty and its hint says
+"Re-enter the new key to replace the saved key."
 
 ### INSTANCE-2. Using the setting
 

@@ -71,6 +71,37 @@ func TestLaunch(t *testing.T) {
 			ExpectStatus(http.StatusOK)
 	})
 
+	f.RunLaunch("save a key accepted by the API in OPENAI_API_URL", func(s *extensions.Launch) {
+		s.GivenNoOpenAIKey().
+			Covers("RUN-1.10.1", "RUN-1.10.3").
+			When(spec.Post("/setup/openai").WithForm("openai_api_key", "sk-spec-new")).
+			Then("the configured API accepts the key and only the key save is recorded").
+			ExpectStatus(http.StatusOK).
+			ExpectJournalKinds("OpenAIKeySaved")
+	})
+
+	f.RunLaunch("check a key with OPENAI_API_URL", func(s *extensions.Launch) {
+		s.GivenNoOpenAIKey().
+			GivenEnv("OPENAI_API_URL", extensions.FakeOpenAIURL).
+			Covers("RUN-1.10.1").
+			When(spec.Post("/setup/openai").WithForm("openai_api_key", "sk-spec-new")).
+			Then("gc asks the configured API through the proxy, which refuses, and no key save is recorded").
+			ExpectStatus(http.StatusBadGateway).
+			ExpectProxyAsked("openai.spec.test:443").
+			ExpectJournalRows(0)
+	})
+
+	f.RunLaunch("check a key without OPENAI_API_URL", func(s *extensions.Launch) {
+		s.GivenNoOpenAIKey().
+			GivenUnset("OPENAI_API_URL").
+			Covers("RUN-1.10.2").
+			When(spec.Post("/setup/openai").WithForm("openai_api_key", "sk-spec-new")).
+			Then("gc asks api.openai.com through the proxy, which refuses, and no key save is recorded").
+			ExpectStatus(http.StatusBadGateway).
+			ExpectProxyAsked("api.openai.com:443").
+			ExpectJournalRows(0)
+	})
+
 	f.RunLaunch("a running gc refuses the admin without a login", func(s *extensions.Launch) {
 		s.Covers("RUN-1.7.3").
 			When(extensions.Anonymously(spec.Post("/repositories/acme/api/run"))).

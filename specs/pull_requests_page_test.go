@@ -36,6 +36,33 @@ func TestPullRequestsPage(t *testing.T) {
 			ExpectText(pullCell("acme/api#7", "number")+` a[href="https://github.com/acme/api/pull/7"]`, "#7")
 	})
 
+	for _, path := range []string{"/pulls", "/pulls/panel"} {
+		f.Run("PR labels and links at "+path, func(s *extensions.Scenario) {
+			s.Covers("PULLS-1.2.3", "PULLS-3.1.4").
+				Given(connected, created,
+					contract.RepositoryConnected{FullName: "acme/web"},
+					contract.PrCreated{Repository: "acme/web", Number: 7},
+				).
+				When(spec.Get(path)).
+				Then("the cells carry their headings and the links distinguish two PRs numbered 7").
+				ExpectStatus(http.StatusOK).
+				ExpectFacts().
+				ExpectElement(`table#pulls[aria-label="Open pull requests"]`).
+				ExpectText(`#pulls th[scope="col"]:nth-child(1)`, "Repository").
+				ExpectText(`#pulls th[scope="col"]:nth-child(2)`, "PR").
+				ExpectText(`#pulls th[scope="col"]:nth-child(3)`, "Checks").
+				ExpectText(`#pulls th[scope="col"]:nth-child(4)`, "Decision").
+				ExpectText(`#pulls th[scope="col"]:nth-child(5)`, "Reason").
+				ExpectElementCount(`#pulls td[data-cell="repository"][data-label="Repository"]:nth-child(1)`, 2).
+				ExpectElementCount(`#pulls td[data-cell="number"][data-label="PR"]:nth-child(2)`, 2).
+				ExpectElementCount(`#pulls td[data-cell="checks"][data-label="Checks"]:nth-child(3)`, 2).
+				ExpectElementCount(`#pulls td[data-cell="decision"][data-label="Decision"]:nth-child(4)`, 2).
+				ExpectElementCount(`#pulls td[data-cell="reason"][data-label="Reason"]:nth-child(5)`, 2).
+				ExpectElement(pullCell("acme/api#7", "number") + ` a#pull-acme--api-7[aria-label="PR #7 in acme/api on GitHub"]`).
+				ExpectElement(pullCell("acme/web#7", "number") + ` a#pull-acme--web-7[aria-label="PR #7 in acme/web on GitHub"]`)
+		})
+	}
+
 	f.Run("closed PRs and PRs of disconnected repositories have no row", func(s *extensions.Scenario) {
 		s.Covers("PULLS-1.1.2").
 			Given(
@@ -71,13 +98,15 @@ func TestPullRequestsPage(t *testing.T) {
 	})
 
 	f.Run("no open PRs", func(s *extensions.Scenario) {
-		s.Covers("PULLS-1.1.4", "PULLS-1.1.6").
+		s.Covers("PULLS-1.1.4", "PULLS-1.1.6", "PULLS-1.1.7").
 			Given(connected).
 			When(spec.Get("/pulls")).
 			Then("the page says so and has no rows").
 			ExpectStatus(http.StatusOK).
 			ExpectFacts().
 			ExpectBodyContaining("No open PRs").
+			ExpectText(`#pulls-panel a#pulls-runs[href="/runs"]`, "View recent runs").
+			ExpectNoElement(`#pulls-panel table`).
 			ExpectElementCount(`#pulls tr[data-pull]`, 0)
 	})
 
@@ -160,6 +189,10 @@ func TestPullRequestsPage(t *testing.T) {
 	}
 	otherHead := head
 	otherHead.HeadSHA, otherHead.UpdatedAt = "def456", extensions.At("1999-12-31 12:00")
+	otherObservation := required("build")
+	otherObservation.HeadSHA = otherHead.HeadSHA
+	returned := head
+	returned.UpdatedAt = extensions.At("1999-12-31 13:00")
 	appRequired := required()
 	appRequired.Required = []contract.RequiredCheck{{Name: "test", AppID: 15368}}
 	otherApp := attempt(9, "test", "completed", "success", "10:00")
@@ -176,6 +209,7 @@ func TestPullRequestsPage(t *testing.T) {
 		{"a PR without a known head", "PULLS-1.4.2", []contract.Fact{required("test")}, "unknown"},
 		{"a PR without an observation", "PULLS-1.4.2", []contract.Fact{head, attempt(9, "test", "completed", "success", "10:00")}, "unknown"},
 		{"a PR whose head moved after the observation", "PULLS-1.4.2", []contract.Fact{head, required("test"), otherHead}, "unknown"},
+		{"a PR that returns to an observed head", "PULLS-1.4.1", []contract.Fact{head, required("lint"), required("test"), attempt(9, "test", "completed", "success", "10:00"), otherHead, otherObservation, returned}, "passed"},
 		{"a PR whose base requires no checks", "PULLS-1.4.4", []contract.Fact{head, required()}, "no required checks"},
 		{"a PR whose required check passed", "PULLS-1.4.7", []contract.Fact{head, attempt(9, "test", "completed", "success", "10:00"), required("test")}, "passed"},
 		{"neutral and skipped pass too", "PULLS-1.4.7", []contract.Fact{head, attempt(9, "test", "completed", "neutral", "10:00"), attempt(10, "lint", "completed", "skipped", "10:00"), required("test", "lint")}, "passed"},
@@ -219,13 +253,15 @@ func TestPullRequestsPage(t *testing.T) {
 	})
 
 	f.Run("the panel alone with no open PRs", func(s *extensions.Scenario) {
-		s.Covers("PULLS-3.1.1", "PULLS-3.1.2").
+		s.Covers("PULLS-3.1.1", "PULLS-3.1.2", "PULLS-1.1.7").
 			When(spec.Get("/pulls/panel")).
 			Then("it says so and has no rows").
 			ExpectStatus(http.StatusOK).
 			ExpectFacts().
 			ExpectElement(livePanel).
 			ExpectBodyContaining("No open PRs").
+			ExpectText(`#pulls-panel a#pulls-runs[href="/runs"]`, "View recent runs").
+			ExpectNoElement(`#pulls-panel table`).
 			ExpectElementCount(`#pulls tr[data-pull]`, 0)
 	})
 
@@ -263,11 +299,11 @@ func TestPullRequestsPage(t *testing.T) {
 			ExpectElement(`a[href="/repositories"]`).
 			ExpectElement(`a[href="/runs"]`)
 	})
+
+	mergeRateScenarios(f)
 }
 
-func TestMergeRate(t *testing.T) {
-	t.Parallel()
-	f := extensions.NewFeature(t, "pull-requests-page.md")
+func mergeRateScenarios(f *extensions.Feature) {
 	state := func(repository string, number int, open bool, merged contract.Merged) contract.PrStateChanged {
 		return contract.PrStateChanged{Repository: repository, Number: number, Open: open, Merged: merged}
 	}

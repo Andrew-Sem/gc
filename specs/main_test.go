@@ -3,6 +3,7 @@ package specs
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -12,14 +13,28 @@ import (
 func TestMain(m *testing.M) {
 	extensions.RunAsGCIfAsked()
 	extensions.RunAsFakeAgentIfAsked()
+	root, err := os.MkdirTemp("", "gc-spec-")
+	if err != nil {
+		panic(err)
+	}
+	if err := os.Setenv("TMPDIR", root); err != nil {
+		panic(err)
+	}
 	preferRealGit()
 	code := m.Run()
-	extensions.RemoveFakeAgent()
+	filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if entry != nil && entry.IsDir() {
+			os.Chmod(path, 0o700)
+		}
+		return nil
+	})
+	if err := os.RemoveAll(root); err != nil {
+		panic(err)
+	}
 	os.Exit(code)
 }
 
-// The specs start git thousands of times. On macOS /usr/bin/git is an Xcode shim that looks up
-// the real git on every call and triples its start-up time; git's exec path holds the real one.
+// Skip the Xcode shim on macOS: git’s exec path holds the real binary.
 func preferRealGit() {
 	out, err := exec.Command("git", "--exec-path").Output()
 	if err != nil {

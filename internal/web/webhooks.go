@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -31,11 +32,23 @@ func (e pullRequestEvent) snapshot() (contract.PrStateChanged, bool) {
 	if e.Repository.FullName == nil {
 		return contract.PrStateChanged{}, false
 	}
-	return e.PullRequest.Snapshot(normalize(*e.Repository.FullName))
+	return pullSnapshot(e.PullRequest, normalize(*e.Repository.FullName))
 }
 
 func (s *server) receiveWebhook(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, webhookBodyLimit))
+	if r.ContentLength > webhookBodyLimit {
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		return
+	}
+	kind := r.Header.Get("X-GitHub-Event")
+	secret := s.deps.Vault.Secret(contract.SecretWebhook)
+	mac := hmac.New(sha256.New, []byte(secret))
+	var payload bytes.Buffer
+	var dst io.Writer = mac
+	if kind == "pull_request" || kind == "check_run" {
+		dst = io.MultiWriter(mac, &payload)
+	}
+	_, err := io.Copy(dst, http.MaxBytesReader(w, r.Body, webhookBodyLimit))
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
 		w.WriteHeader(http.StatusRequestEntityTooLarge)
@@ -45,11 +58,12 @@ func (s *server) receiveWebhook(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	if !s.validSignature(r.Header.Get("X-Hub-Signature-256"), body) {
+	want := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+	if secret == "" || !hmac.Equal([]byte(r.Header.Get("X-Hub-Signature-256")), []byte(want)) {
 		http.Error(w, "Invalid signature", http.StatusUnauthorized)
 		return
 	}
-	id, kind := r.Header.Get("X-GitHub-Delivery"), r.Header.Get("X-GitHub-Event")
+	id := r.Header.Get("X-GitHub-Delivery")
 	if id == "" || kind == "" {
 		w.WriteHeader(http.StatusBadRequest)
 		return
@@ -61,7 +75,7 @@ func (s *server) receiveWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if kind == "check_run" {
-		s.receiveCheckRun(w, id, body)
+		s.receiveCheckRun(w, id, payload.Bytes())
 		return
 	}
 	if kind != "pull_request" {
@@ -70,7 +84,7 @@ func (s *server) receiveWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var event pullRequestEvent
-	if err := json.Unmarshal(body, &event); err != nil {
+	if err := json.Unmarshal(payload.Bytes(), &event); err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -115,6 +129,8 @@ func (s *server) receiveCheckRun(w http.ResponseWriter, id string, body []byte) 
 	}
 	s.deliveries[id] = true
 	if slices.Contains(usedCheckRunActions, event.Action) {
+		recording.Lock()
+		defer recording.Unlock()
 		repository := normalize(*event.Repository.FullName)
 		var seen []int
 		for _, pull := range event.CheckRun.PullRequests {
@@ -122,19 +138,8 @@ func (s *server) receiveCheckRun(w http.ResponseWriter, id string, body []byte) 
 				continue
 			}
 			seen = append(seen, pull.Number)
-			recordCheckRun(s.journal, repository, pull.Number, run)
+			recordCheckRunLocked(s.journal, repository, pull.Number, run)
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *server) validSignature(signature string, body []byte) bool {
-	secret := s.deps.Vault.Secret(contract.SecretWebhook)
-	if secret == "" {
-		return false
-	}
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write(body)
-	want := "sha256=" + hex.EncodeToString(mac.Sum(nil))
-	return hmac.Equal([]byte(signature), []byte(want))
 }

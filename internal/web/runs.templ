@@ -12,7 +12,7 @@ import (
 
 templ runsView(runs []domain.Run, now time.Time) {
 	@ui.Page("Runs", ui.Runs) {
-		@ui.Heading("Runs", "Every agent run, newest first. The list updates by itself.")
+		@ui.Heading("Runs", "Newest runs first. Select a repository to see run details. This list updates automatically.")
 		@runsPanel(runs, now)
 		<script>
 			const runsChanged = () => document.body.dispatchEvent(new Event("runs-changed"));
@@ -27,60 +27,73 @@ templ runsPanel(runs []domain.Run, now time.Time) {
 	<div id="runs-panel" hx-get="/runs/panel" hx-trigger="runs-changed from:body, every 60s" hx-swap="outerHTML" class="flex flex-col gap-4">
 		if len(runs) == 0 {
 			@ui.Empty() {
-				No runs yet
+				<span class="mb-1 block font-medium text-foreground">No runs yet</span>
+				{ " " }Start a run from <a id="runs-repositories" href="/repositories" class={ ui.Link }>Repositories</a>.
+			}
+		} else {
+			@ui.TableCard() {
+				<table id="runs" aria-label="Agent runs" class={ ui.Table }>
+					<thead class="[&_tr]:border-b">
+						<tr>
+							<th scope="col" class={ ui.TableHead }>Repository</th>
+							<th scope="col" class={ ui.TableHead }>Started</th>
+							<th scope="col" class={ ui.TableHead }>Duration</th>
+							<th scope="col" class={ ui.TableHead }>Tokens</th>
+							<th scope="col" class={ ui.TableHead }>Status</th>
+						</tr>
+					</thead>
+					<tbody>
+						for _, run := range runs {
+							<tr data-run={ strconv.Itoa(run.Number) } class={ ui.TableRow + " relative cursor-pointer" }>
+								<td data-cell="repository" data-label="Repository" class={ ui.TableCell + " wrap-anywhere" }>
+									<a
+										id={ fmt.Sprintf("run-link-%d", run.Number) }
+										href={ templ.SafeURL(runPagePath(run.Number)) }
+										aria-label={ fmt.Sprintf("%s, run #%d", run.Repository, run.Number) }
+										class={ ui.Link + " after:absolute after:inset-0 focus-visible:after:inset-ring-2 focus-visible:after:inset-ring-foreground" }
+									>{ run.Repository }</a>
+								</td>
+								<td data-cell="started" data-label="Started" class={ ui.TableCell + " tabular-nums text-muted-foreground" }>
+									@runTime(run.Started)
+								</td>
+								<td data-cell="duration" data-label="Duration" class={ ui.TableCell + " tabular-nums" }>{ runDuration(run, now) }</td>
+								<td data-cell="tokens" data-label="Tokens" class={ ui.TableCell + " tabular-nums text-muted-foreground" }>{ tokensText(run.Tokens) }</td>
+								<td data-cell="status" data-label="Status" class={ ui.TableCell }>
+									@runRowStatus(run)
+								</td>
+							</tr>
+						}
+					</tbody>
+				</table>
 			}
 		}
-		@ui.TableCard() {
-			<table id="runs" class={ ui.Table }>
-				<thead class="[&_tr]:border-b">
-					<tr>
-						<th class={ ui.TableHead }>Repository</th>
-						<th class={ ui.TableHead }>Started</th>
-						<th class={ ui.TableHead }>Duration</th>
-						<th class={ ui.TableHead }>Tokens</th>
-						<th class={ ui.TableHead }>Status</th>
-					</tr>
-				</thead>
-				<tbody>
-					for _, run := range runs {
-						<tr data-run={ strconv.Itoa(run.Number) } class={ ui.TableRow + " relative cursor-pointer" }>
-							<td data-cell="repository" class={ ui.TableCell + " font-medium" }><a href={ templ.SafeURL(runPagePath(run.Number)) } class="outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50">{ run.Repository }</a></td>
-							<td data-cell="started" class={ ui.TableCell + " whitespace-nowrap text-muted-foreground" }>{ run.Started.UTC().Format("2006-01-02 15:04 UTC") }</td>
-							<td data-cell="duration" class={ ui.TableCell + " whitespace-nowrap" }>{ runDuration(run, now) }</td>
-							<td data-cell="tokens" class={ ui.TableCell + " text-muted-foreground" }>{ tokensText(run.Tokens) }</td>
-							<td data-cell="status" class={ ui.TableCell }>
-								if run.Outcome == contract.OutcomePR {
-									<a href={ templ.SafeURL(pullRequestURL(run)) } class={ ui.Badge(ui.Positive) + " relative z-10 hover:underline" }>
-										@ui.Icon(ui.IconPullRequest, "size-3")
-										{ fmt.Sprintf("PR #%d", run.PR) }
-									</a>
-								} else if run.Running() {
-									<span class={ ui.Badge(ui.Neutral) }>
-										@ui.Icon(ui.IconSpinner, "size-3 animate-spin")
-										running
-									</span>
-								} else {
-									<span class={ ui.Badge(outcomeBadge(run.Outcome)) }>
-										if outcomeBadge(run.Outcome) == ui.Negative {
-											@ui.Icon(ui.IconCross, "size-3")
-										}
-										{ string(run.Outcome) }
-									</span>
-									if run.Outcome == contract.OutcomeNoPR && run.Explanation != "" {
-										{ " " }
-										<details data-explanation class="group relative z-10 mt-2 [&>pre]:mt-2 [&>pre]:max-h-96 [&>pre]:overflow-auto [&>pre]:rounded-md [&>pre]:bg-muted [&>pre]:p-3 [&>pre]:text-xs [&>pre]:whitespace-pre-wrap">
-											<summary class="w-fit cursor-pointer text-xs text-muted-foreground hover:text-foreground">why</summary>
-											<pre>{ run.Explanation }</pre>
-										</details>
-									}
-								}
-							</td>
-						</tr>
-					}
-				</tbody>
-			</table>
-		}
 	</div>
+}
+
+templ runRowStatus(run domain.Run) {
+	if run.Outcome == contract.OutcomePR {
+		@runPullLink(run, ui.Badge(ui.Positive)+" relative z-10 hover:underline")
+	} else if run.Outcome == contract.OutcomeNoPR && run.Explanation != "" {
+		<div class="min-w-0">
+			@runStatus(run)
+			{ " " }
+			<details
+				id={ fmt.Sprintf("run-explanation-%d", run.Number) }
+				data-explanation
+				hx-preserve="true"
+				class="relative z-10 mt-1 cursor-auto [&>pre]:mt-2 [&>pre]:max-h-96 [&>pre]:max-w-80 [&>pre]:overflow-auto [&>pre]:rounded-md [&>pre]:bg-muted [&>pre]:p-3 [&>pre]:text-xs [&>pre]:wrap-anywhere [&>pre]:whitespace-pre-wrap"
+			>
+				<summary
+					id={ fmt.Sprintf("run-why-%d", run.Number) }
+					aria-label={ fmt.Sprintf("Why run #%d opened no PR", run.Number) }
+					class="w-fit cursor-pointer rounded-sm py-1 text-sm font-medium underline underline-offset-4"
+				>why</summary>
+				<pre>{ run.Explanation }</pre>
+			</details>
+		</div>
+	} else {
+		@runStatus(run)
+	}
 }
 
 func outcomeBadge(outcome contract.Outcome) ui.BadgeVariant {
@@ -91,8 +104,20 @@ func outcomeBadge(outcome contract.Outcome) ui.BadgeVariant {
 	return ui.Muted
 }
 
-func pullRequestURL(run domain.Run) string {
-	return fmt.Sprintf("https://github.com/%s/pull/%d", run.Repository, run.PR)
+templ runPullLink(run domain.Run, class string) {
+	<a
+		id={ fmt.Sprintf("run-pr-%d", run.Number) }
+		href={ templ.SafeURL(fmt.Sprintf("https://github.com/%s/pull/%d", run.Repository, run.PR)) }
+		aria-label={ pullLinkLabel(run.Repository, run.PR) }
+		class={ class }
+	>
+		{ fmt.Sprintf("PR #%d", run.PR) }
+		@ui.Icon(ui.IconExternal, "size-3")
+	</a>
+}
+
+templ runTime(at time.Time) {
+	<time datetime={ at.UTC().Format(time.RFC3339) }>{ at.UTC().Format("2006-01-02 15:04 UTC") }</time>
 }
 
 func runDuration(run domain.Run, now time.Time) string {

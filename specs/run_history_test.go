@@ -22,15 +22,48 @@ func TestRunHistory(t *testing.T) {
 	startedFact := contract.AgentRunStarted{Run: 1, Repository: "acme/api", At: started}
 
 	f.Run("no runs yet", func(s *extensions.Scenario) {
-		s.Covers("HISTORY-1.1.3", "HISTORY-1.1.5").
+		s.Covers("HISTORY-1.1.3", "HISTORY-1.1.5", "HISTORY-1.1.6").
 			Given(contract.RepositoryConnected{FullName: "acme/api"}).
 			When(spec.Get("/runs")).
 			Then("the page says so and has no rows").
 			ExpectStatus(http.StatusOK).
 			ExpectFacts().
 			ExpectBodyContaining("No runs yet").
+			ExpectText(`#runs-panel a#runs-repositories[href="/repositories"]`, "Repositories").
+			ExpectText(`#runs-panel`, "No runs yet Start a run from Repositories.").
+			ExpectNoElement(`#runs-panel table`).
 			ExpectElementCount(`#runs tr[data-run]`, 0)
 	})
+
+	for _, path := range []string{"/runs", "/runs/panel"} {
+		f.Run("run labels and controls at "+path, func(s *extensions.Scenario) {
+			s.Covers("HISTORY-1.2.6", "HISTORY-3.1.5", "HISTORY-3.1.6", "HISTORY-3.1.7", "HISTORY-3.1.8").
+				Given(startedFact,
+					contract.AgentRunFinished{Run: 1, Repository: "acme/api", Outcome: contract.OutcomeNoPR, Explanation: "Nothing to fix.", At: started},
+					contract.AgentRunStarted{Run: 2, Repository: "acme/api", At: started},
+					contract.AgentRunFinished{Run: 2, Repository: "acme/api", Outcome: contract.OutcomePR, Number: 42, At: started},
+				).
+				When(spec.Get(path)).
+				Then("the cells carry their headings and each control identifies its run").
+				ExpectStatus(http.StatusOK).
+				ExpectFacts().
+				ExpectElement(`table#runs[aria-label="Agent runs"]`).
+				ExpectText(`#runs th[scope="col"]:nth-child(1)`, "Repository").
+				ExpectText(`#runs th[scope="col"]:nth-child(2)`, "Started").
+				ExpectText(`#runs th[scope="col"]:nth-child(3)`, "Duration").
+				ExpectText(`#runs th[scope="col"]:nth-child(4)`, "Tokens").
+				ExpectText(`#runs th[scope="col"]:nth-child(5)`, "Status").
+				ExpectElementCount(`#runs td[data-cell="repository"][data-label="Repository"]:nth-child(1)`, 2).
+				ExpectElementCount(`#runs td[data-cell="started"][data-label="Started"]:nth-child(2)`, 2).
+				ExpectElementCount(`#runs td[data-cell="duration"][data-label="Duration"]:nth-child(3)`, 2).
+				ExpectElementCount(`#runs td[data-cell="tokens"][data-label="Tokens"]:nth-child(4)`, 2).
+				ExpectElementCount(`#runs td[data-cell="status"][data-label="Status"]:nth-child(5)`, 2).
+				ExpectElement(runCell(1, "repository") + ` a#run-link-1[aria-label="acme/api, run #1"]`).
+				ExpectElement(runCell(2, "repository") + ` a#run-link-2[aria-label="acme/api, run #2"]`).
+				ExpectElement(runCell(1, "status") + ` details#run-explanation-1[data-explanation][hx-preserve] > summary#run-why-1[aria-label="Why run #1 opened no PR"]`).
+				ExpectElement(runCell(2, "status") + ` a#run-pr-2[aria-label="PR #42 in acme/api on GitHub"]`)
+		})
+	}
 
 	f.Run("a run is on the page", func(s *extensions.Scenario) {
 		s.Covers("HISTORY-1.1.1", "HISTORY-1.1.5", "HISTORY-1.2.1", "HISTORY-1.2.2").
@@ -321,13 +354,16 @@ func TestRunHistory(t *testing.T) {
 	})
 
 	f.Run("the panel alone with no runs", func(s *extensions.Scenario) {
-		s.Covers("HISTORY-3.1.1", "HISTORY-3.1.2").
+		s.Covers("HISTORY-3.1.1", "HISTORY-3.1.2", "HISTORY-1.1.6").
 			When(spec.Get("/runs/panel")).
 			Then("it says so and has no rows").
 			ExpectStatus(http.StatusOK).
 			ExpectFacts().
 			ExpectElement(livePanel).
 			ExpectBodyContaining("No runs yet").
+			ExpectText(`#runs-panel a#runs-repositories[href="/repositories"]`, "Repositories").
+			ExpectText(`#runs-panel`, "No runs yet Start a run from Repositories.").
+			ExpectNoElement(`#runs-panel table`).
 			ExpectElementCount(`#runs tr[data-run]`, 0)
 	})
 
@@ -432,6 +468,18 @@ func TestRunHistory(t *testing.T) {
 		return f
 	}
 	detail := func(name string) string { return `#run-panel #run-details [data-detail="` + name + `"] dd` }
+
+	for _, path := range []string{"/runs/1", "/runs/1/panel"} {
+		f.Run("the PR link at "+path, func(s *extensions.Scenario) {
+			s.Covers("HISTORY-4.3.3").
+				Given(startedFact, finished(contract.AgentRunFinished{Outcome: contract.OutcomePR, Number: 42})).
+				When(spec.Get(path)).
+				Then("the link identifies the run and names its PR").
+				ExpectStatus(http.StatusOK).
+				ExpectFacts().
+				ExpectText(detail("pr")+` a#run-pr-1[aria-label="PR #42 in acme/api on GitHub"]`, "PR #42")
+		})
+	}
 
 	f.Run("the row links to its run page", func(s *extensions.Scenario) {
 		s.Covers("HISTORY-1.2.5").

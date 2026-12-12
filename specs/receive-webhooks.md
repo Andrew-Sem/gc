@@ -77,7 +77,9 @@ HOOK-2.1.1. A request with a valid signature but without `X-GitHub-Delivery` or
 `X-GitHub-Event` writes no fact (response 400).
 
 HOOK-2.1.2. A `pull_request` request with a valid signature whose body is not JSON or lacks a
-field of the PR snapshot writes no fact (response 400).
+field of the PR snapshot writes no fact (response 400). An empty head or base, a `state` other
+than `open` or `closed`, or a `mergeable` other than `true`, `false`, or `null` counts as a
+missing field.
 
 HOOK-2.1.3. A body over 25 MiB, GitHub's own limit, is refused without reading it to the end: no
 fact is written (response 413). This is the one check that comes before the signature, because
@@ -168,7 +170,8 @@ HOOK-5.1.3. Other `check_run` actions, for example `requested_action`, write no 
 204).
 
 HOOK-5.1.4. A `check_run` request whose body is not JSON, or lacks the id, name, app, head commit,
-status, or start of the check run snapshot, writes no fact (response 400).
+status, or start of the check run snapshot, writes no fact (response 400). An empty name, head
+commit, or status counts as missing.
 
 #### HOOK-5.2. An old or identical state
 

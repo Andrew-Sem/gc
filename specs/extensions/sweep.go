@@ -137,6 +137,44 @@ func (s *Scenario) WhenSwept() *Scenario {
 	return s
 }
 
+func (s *Scenario) WhenSweptWithAnswer(path, body string) *Scenario {
+	s.WhenAction(func(j *journal.Journal[contract.Fact]) {
+		deps := s.dependencies(j)
+		deps.GitHub.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == path {
+				fmt.Fprint(w, body)
+				return
+			}
+			s.github.serve(w, r)
+		})}
+		web.Sweep(context.Background(), deps)
+	})
+	return s
+}
+
+func (s *Scenario) WhenSweptWithChangeDuringChecks(change contract.PrStateChanged) *Scenario {
+	s.WhenAction(func(j *journal.Journal[contract.Fact]) {
+		deps := s.dependencies(j)
+		deps.GitHub.Transport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/check-runs") {
+				j.Append(change)
+			}
+			s.github.serve(w, r)
+		})}
+		web.Sweep(context.Background(), deps)
+	})
+	return s
+}
+
+func (s *Scenario) WhenSweptWithChangeAfter(delay time.Duration, change func()) *Scenario {
+	s.WhenAction(func(j *journal.Journal[contract.Fact]) {
+		timer := time.AfterFunc(delay, change)
+		defer timer.Stop()
+		web.Sweep(context.Background(), s.dependencies(j))
+	})
+	return s
+}
+
 func (s *Scenario) GitHubMerged(repository string, number int, sha string) func() spec.Problem {
 	return func() spec.Problem {
 		want := []mergeCall{{Repository: repository, Number: number, SHA: sha, Method: "squash"}}
@@ -200,10 +238,14 @@ func (g *fakeGitHub) servePullsAPI(w http.ResponseWriter, r *http.Request, fail 
 	repository := parts[0] + "/" + parts[1]
 	switch {
 	case r.Method == http.MethodGet && parts[2] == "branches" && len(parts) == 4:
-		g.serveBranch(w, fail)
+		g.serveBranch(w, parts[3], fail)
 		return true
 	case r.Method == http.MethodGet && parts[2] == "commits" && len(parts) == 5 && parts[4] == "check-runs":
-		return g.serveCheckRuns(w, repository+"@"+parts[3])
+		if r.Header.Get("Authorization") != "Bearer "+fakeChecksToken {
+			fail(http.StatusForbidden, "Checks read permission required")
+			return true
+		}
+		return g.serveCheckRuns(w, repository+"@"+parts[3], r.URL.Query().Get("filter") == "all")
 	case parts[2] != "pulls":
 		return false
 	}
@@ -264,7 +306,7 @@ func servePull(w http.ResponseWriter, pull PullOnGitHub, number int, fail func(i
 	json.NewEncoder(w).Encode(fields)
 }
 
-func (g *fakeGitHub) serveBranch(w http.ResponseWriter, fail func(int, string)) {
+func (g *fakeGitHub) serveBranch(w http.ResponseWriter, name string, fail func(int, string)) {
 	g.mu.Lock()
 	unreadable, required, apps, set := g.branchUnreadable, g.required, g.requiredApps, g.requiredSet
 	g.mu.Unlock()
@@ -283,7 +325,7 @@ func (g *fakeGitHub) serveBranch(w http.ResponseWriter, fail func(int, string)) 
 		required = []string{}
 	}
 	json.NewEncoder(w).Encode(map[string]any{
-		"name":      "main",
+		"name":      name,
 		"protected": len(required)+len(checks) > 0,
 		"protection": map[string]any{
 			"enabled": len(required)+len(checks) > 0,
@@ -319,7 +361,7 @@ func (g *fakeGitHub) merge(w http.ResponseWriter, r *http.Request, repository st
 	fmt.Fprint(w, `{"merged":true}`)
 }
 
-func (g *fakeGitHub) serveCheckRuns(w http.ResponseWriter, key string) bool {
+func (g *fakeGitHub) serveCheckRuns(w http.ResponseWriter, key string, all bool) bool {
 	g.mu.Lock()
 	runs, known := g.checkRuns[key]
 	beyond := g.checkRunsBeyondPage[key]
@@ -328,7 +370,12 @@ func (g *fakeGitHub) serveCheckRuns(w http.ResponseWriter, key string) bool {
 		return false
 	}
 	list := []map[string]any{}
+	seen := map[string]bool{}
 	for _, run := range runs {
+		if !all && seen[run.Name] {
+			continue
+		}
+		seen[run.Name] = true
 		var conclusion, completedAt any
 		if run.Conclusion != "" {
 			conclusion = run.Conclusion

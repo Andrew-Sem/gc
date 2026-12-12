@@ -53,6 +53,23 @@ func TestRepositorySettings(t *testing.T) {
 			ExpectText(`#settings-panel button`, "Save")
 	})
 
+	f.Run("edit the schedule with the settings dialog available", func(s *extensions.Scenario) {
+		s.Covers("SET-1.1.6", "SET-1.1.7", "SET-1.1.8").
+			Given(connected).
+			When(spec.Get("/repositories/acme/api/settings")).
+			Then("the schedule explains the ranges and the form targets its own panel").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts().
+			ExpectElement(`#settings-panel form[method="post"][action="/repositories/acme/api/settings"][hx-target="closest #settings-panel"]`).
+			ExpectText(`#settings-panel ui-button button#save-repository-settings[type="submit"]`, "Save").
+			ExpectText(`label[for="setting-pace"]`, "Pace").
+			ExpectElement(`#setting-pace[name="pace"][aria-describedby="setting-pace-hint"]`).
+			ExpectText(`#setting-pace-hint`, "1 to 168 hours. Set to 0 to use Run now only.").
+			ExpectText(`label[for="setting-limit"]`, "Maximum open").
+			ExpectElement(`#setting-limit[name="limit"][aria-describedby="setting-limit-hint"]`).
+			ExpectText(`#setting-limit-hint`, "1 to 100 PRs. No new PR opens at the limit.")
+	})
+
 	f.Run("the settings page shows saved settings", func(s *extensions.Scenario) {
 		s.Covers("SET-1.1.3").
 			Given(connected, saved(3, 5, "1999-12-31 10:00"), saved(6, 4, "1999-12-31 11:00")).
@@ -99,6 +116,15 @@ func TestRepositorySettings(t *testing.T) {
 			ExpectText(`#settings-panel [role="status"]`, "Saved")
 	})
 
+	f.RunOverlap("overlapping requests to save the same settings", func(s *extensions.Overlap) {
+		s.Covers("SET-1.2.6").
+			Given(connected).
+			WhenSubmittedTwice(save("3", "5")).
+			Then("both requests succeed and the settings are saved once").
+			ExpectBothAnswered(http.StatusOK).
+			ExpectOneFact(contract.RepositorySettingsChanged{Repository: "acme/api", Pace: 3, Limit: 5})
+	})
+
 	f.Run("save the default settings", func(s *extensions.Scenario) {
 		s.Covers("SET-1.2.2").
 			Given(connected).
@@ -135,6 +161,21 @@ func TestRepositorySettings(t *testing.T) {
 			Then("the request is rejected and nothing is saved").
 			ExpectStatus(http.StatusForbidden).
 			ExpectFacts()
+	})
+
+	f.Run("reject both schedule values together", func(s *extensions.Scenario) {
+		s.Covers("SET-1.3.6").
+			Given(connected).
+			When(save("169", "0").WithForm("merge", "on").WithForm("report_in_description", "on")).
+			Then("both fields name their own errors and the switches keep their values").
+			ExpectStatus(http.StatusUnprocessableEntity).
+			ExpectFacts().
+			ExpectElement(`#setting-pace[value="169"][aria-invalid="true"][aria-describedby="setting-pace-hint setting-pace-error"]`).
+			ExpectText(`#setting-pace-error`, "Pace must be a whole number of hours from 0 to 168").
+			ExpectElement(`#setting-limit[value="0"][aria-invalid="true"][aria-describedby="setting-limit-hint setting-limit-error"]`).
+			ExpectText(`#setting-limit-error`, "Maximum open must be a whole number from 1 to 100").
+			ExpectElement(`#setting-merge[checked]`).
+			ExpectElement(`#setting-report[checked]`)
 	})
 
 	for _, pace := range []string{"169", "1.5", "two", "", "-1"} {

@@ -11,41 +11,17 @@ import (
 	"syscall"
 )
 
-// The fake agent for runs on real git is the spec binary itself, started through a link named
-// fakeAgentName: it is already checked by macOS, starts in milliseconds, and writes its records
-// without a dozen shell commands. What differs between scenarios lives in the scenario's folder,
-// which the agent gets as HOME; the scenario's own commands run in sh in place of the agent, so
-// the agent's process id stays the same.
+// Reuse the spec binary rather than building a separate program for every scenario.
 const fakeAgentName = "fake-agent"
 
-var sharedAgent struct {
-	once sync.Once
-	dir  string
-	path string
-	err  error
-}
-
-func fakeAgentBinary() (string, error) {
-	sharedAgent.once.Do(func() {
-		var self string
-		if self, sharedAgent.err = os.Executable(); sharedAgent.err != nil {
-			return
-		}
-		if sharedAgent.dir, sharedAgent.err = os.MkdirTemp("", "gc-spec-agent-"); sharedAgent.err != nil {
-			return
-		}
-		sharedAgent.path = filepath.Join(sharedAgent.dir, fakeAgentName)
-		sharedAgent.err = os.Symlink(self, sharedAgent.path)
-	})
-	return sharedAgent.path, sharedAgent.err
-}
-
-func RemoveFakeAgent() {
-	removeBuiltRemotes()
-	if sharedAgent.dir != "" {
-		os.RemoveAll(sharedAgent.dir)
+var fakeAgentBinary = sync.OnceValues(func() (string, error) {
+	self, err := os.Executable()
+	if err != nil {
+		return "", err
 	}
-}
+	path := filepath.Join(os.TempDir(), fakeAgentName)
+	return path, os.Symlink(self, path)
+})
 
 // RunAsFakeAgentIfAsked turns the spec binary into the fake agent when it was started as one.
 func RunAsFakeAgentIfAsked() {
@@ -102,18 +78,22 @@ func fakeAgentMain(args []string) int {
 	if entries, err := os.ReadDir(os.Getenv("CODEX_HOME")); err == nil {
 		write("home-entries", strconv.Itoa(len(entries))+"\n")
 	}
-	if out, err := exec.Command("git", "rev-list", "--count", "HEAD").Output(); err == nil {
-		write("commits", string(out))
-	}
-	if out, err := exec.Command("git", "rev-parse", "--abbrev-ref", "HEAD", "--show-toplevel").Output(); err == nil {
-		branch, top, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
-		write("branch", branch+"\n")
-		if _, err := os.Stat("commit-1.txt"); err == nil && top == dir {
-			write("in-working-copy", "yes\n")
+	if _, err := os.Stat(filepath.Join(records, "inspect-git")); err == nil {
+		if out, err := exec.Command("git", "rev-list", "--count", "HEAD").Output(); err == nil {
+			write("commits", string(out))
+		}
+		if out, err := exec.Command("git", "rev-parse", "--abbrev-ref", "HEAD", "--show-toplevel").Output(); err == nil {
+			branch, top, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+			write("branch", branch+"\n")
+			if _, err := os.Stat("commit-1.txt"); err == nil && top == dir {
+				write("in-working-copy", "yes\n")
+			}
 		}
 	}
-	if err := copyTree(".", filepath.Join(records, "copy")); err != nil {
-		return 66
+	if _, err := os.Stat(filepath.Join(records, "copy-work-tree")); err == nil {
+		if err := copyTree(".", filepath.Join(records, "copy")); err != nil {
+			return 66
+		}
 	}
 	script := filepath.Join(home, "scenario.sh")
 	if body, err := os.ReadFile(script); err != nil || strings.TrimSpace(string(body)) == "" {

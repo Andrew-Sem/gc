@@ -186,6 +186,29 @@ func TestJournalStorage(t *testing.T) {
 		})
 	}
 
+	f.RunLaunch("a fact with invalid UTF-8 stops the start", func(s *extensions.Launch) {
+		s.GivenJournalRow("RepositoryConnected", `{"FullName":"acme/`+"\xff"+`pi"}`).
+			Covers("STORE-3.2.1", "STORE-3.2.3").
+			WhenStarted().
+			Then("gc refuses to start and keeps the unreadable fact").
+			ExpectExit().
+			ExpectOutput("cannot read the journal at " + s.JournalPath()).
+			ExpectJournalRows(1)
+	})
+
+	for _, name := range []string{":memory:", "gc.db?backup"} {
+		f.RunLaunch(fmt.Sprintf("save a login to a journal named %q", name), func(s *extensions.Launch) {
+			s.GivenFirstStart().
+				GivenRelativeJournalPath(name).
+				Covers("STORE-3.1.4").
+				WhenLoginSavedWithTheCode("spec-operator", extensions.AdminPassword()).
+				Then("the file with that exact name holds the login fact").
+				ExpectStatus(http.StatusOK).
+				ExpectJournalRows(1).
+				ExpectJournalKinds("LoginSaved")
+		})
+	}
+
 	f.RunLaunch("a missing journal file is created", func(s *extensions.Launch) {
 		s.GivenFirstStart().
 			Covers("STORE-3.1.1").

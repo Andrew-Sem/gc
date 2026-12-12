@@ -17,20 +17,48 @@ import (
 
 const runLimit = 2 * time.Hour
 
+var errRunLimit = errors.New("run limit reached")
+
+type runGroup struct {
+	*sync.WaitGroup
+	firstFact   int
+	repoChanges turn
+	stopped     chan struct{}
+	stoppedAt   time.Time
+}
+
+func newRunGroup(ctx context.Context, journal contract.Journal, wg *sync.WaitGroup) *runGroup {
+	runs := &runGroup{
+		WaitGroup:   wg,
+		firstFact:   len(journal.Facts()),
+		repoChanges: newTurn(),
+		stopped:     make(chan struct{}),
+	}
+	context.AfterFunc(ctx, func() {
+		runs.stoppedAt = time.Now().UTC()
+		close(runs.stopped)
+	})
+	return runs
+}
+
 func Serve(ctx context.Context, listener net.Listener, deps contract.Dependencies) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	closeInterruptedRuns(deps.Journal)
-	log.Printf("next wake-up at %s", nextWakeUp(time.Now()).UTC().Format(time.RFC3339))
-	var runs sync.WaitGroup
+	planned := nextWakeUp(time.Now())
+	log.Printf("next wake-up at %s", planned.UTC().Format(time.RFC3339))
+	changes, unsubscribe := deps.Journal.Subscribe()
+	defer unsubscribe()
+	runs := newRunGroup(ctx, deps.Journal, &sync.WaitGroup{})
 	turn := newTurn()
-	runs.Go(func() { wakeUpEveryHour(ctx, deps, &runs, turn) })
-	runs.Go(func() { runOnRequest(ctx, deps, &runs, turn) })
-	server := &http.Server{Handler: New(deps)}
+	runs.Go(func() { wakeUpEveryHour(ctx, deps, runs, turn, planned) })
+	runs.Go(func() { runOnRequest(ctx, deps, runs, turn, changes) })
+	server := &http.Server{Handler: handlerSince(deps, runs.firstFact, runs.repoChanges)}
 	stop := context.AfterFunc(ctx, func() { server.Close() })
 	defer stop()
 	err := server.Serve(listener)
 	cancel()
+	<-runs.stopped
 	runs.Wait()
 	return err
 }
@@ -45,8 +73,7 @@ func closeInterruptedRuns(journal contract.Journal) {
 	}
 }
 
-func wakeUpEveryHour(ctx context.Context, deps contract.Dependencies, runs *sync.WaitGroup, turn turn) {
-	planned := nextWakeUp(time.Now())
+func wakeUpEveryHour(ctx context.Context, deps contract.Dependencies, runs *runGroup, turn turn, planned time.Time) {
 	for {
 		timer := time.NewTimer(time.Until(planned))
 		select {
@@ -87,30 +114,36 @@ func (t turn) give() {
 }
 
 func WakeUp(ctx context.Context, deps contract.Dependencies, runs *sync.WaitGroup) {
-	decide(ctx, deps, runs, time.Now())
+	decide(ctx, deps, newRunGroup(ctx, deps.Journal, runs), time.Now())
 }
 
-func wakeUpAt(ctx context.Context, deps contract.Dependencies, runs *sync.WaitGroup, turn turn, planned time.Time) {
+func wakeUpAt(ctx context.Context, deps contract.Dependencies, runs *runGroup, turn turn, planned time.Time) {
 	turn.take()
 	defer turn.give()
+	if ctx.Err() != nil || time.Since(planned) > time.Hour {
+		return
+	}
 	if planned.UTC().Hour()%sweepEvery == 0 {
 		Sweep(ctx, deps)
 	}
 	decide(ctx, deps, runs, planned)
 }
 
-func decide(ctx context.Context, deps contract.Dependencies, runs *sync.WaitGroup, planned time.Time) {
+func decide(ctx context.Context, deps contract.Dependencies, runs *runGroup, planned time.Time) {
+	runs.repoChanges.take()
+	defer runs.repoChanges.give()
 	for _, approval := range domain.WakeUpWith(deps.Journal, planned, func(repository string) (contract.AdmissionApproved, bool) {
+		if ctx.Err() != nil {
+			return contract.AdmissionApproved{}, false
+		}
 		return admitOneAtATime(deps, repository)
 	}) {
 		start(ctx, deps, runs, approval)
 	}
 }
 
-func runOnRequest(ctx context.Context, deps contract.Dependencies, runs *sync.WaitGroup, turn turn) {
-	changes, stop := deps.Journal.Subscribe()
-	defer stop()
-	seen := len(deps.Journal.Facts())
+func runOnRequest(ctx context.Context, deps contract.Dependencies, runs *runGroup, turn turn, changes <-chan struct{}) {
+	seen := runs.firstFact
 	for {
 		select {
 		case <-ctx.Done():
@@ -118,21 +151,33 @@ func runOnRequest(ctx context.Context, deps contract.Dependencies, runs *sync.Wa
 		case <-changes:
 		}
 		facts := deps.Journal.Facts()
-		for _, f := range facts[seen:] {
-			switch requested := f.(type) {
+		for ; seen < len(facts); seen++ {
+			if ctx.Err() != nil {
+				return
+			}
+			switch requested := facts[seen].(type) {
 			case contract.RunRequested:
-				runNow(ctx, deps, runs, turn, requested.Repository)
+				runNow(ctx, deps, runs, turn, requested.Repository, seen)
 			case contract.SweepRequested:
 				sweepNow(ctx, deps, turn, requested.Repository)
 			}
 		}
-		seen = len(facts)
 	}
 }
 
-func runNow(ctx context.Context, deps contract.Dependencies, runs *sync.WaitGroup, turn turn, repository string) {
+func runNow(ctx context.Context, deps contract.Dependencies, runs *runGroup, turn turn, repository string, request int) {
 	turn.take()
 	defer turn.give()
+	runs.repoChanges.take()
+	defer runs.repoChanges.give()
+	if ctx.Err() != nil {
+		return
+	}
+	facts := deps.Journal.Facts()
+	var disconnected contract.Fact = contract.RepositoryDisconnected{FullName: repository}
+	if !domain.IsConnected(facts[:request], repository) || slices.Contains(facts[request+1:], disconnected) {
+		return
+	}
 	if approval, ok := admitOneAtATime(deps, repository); ok {
 		start(ctx, deps, runs, approval)
 	}
@@ -149,29 +194,37 @@ func admitOneAtATime(deps contract.Dependencies, repository string) (contract.Ad
 func sweepNow(ctx context.Context, deps contract.Dependencies, turn turn, repository string) {
 	turn.take()
 	defer turn.give()
-	if domain.IsConnected(deps.Journal.Facts(), repository) {
+	if ctx.Err() == nil && domain.IsConnected(deps.Journal.Facts(), repository) {
 		sweepRepository(ctx, deps.Journal, github.New(appGitHub(deps)), repository)
 	}
 }
 
-func start(ctx context.Context, deps contract.Dependencies, runs *sync.WaitGroup, approval contract.AdmissionApproved) {
+func start(ctx context.Context, deps contract.Dependencies, runs *runGroup, approval contract.AdmissionApproved) {
 	number := domain.NextRunNumber(deps.Journal.Facts())
-	deps.Journal.Append(contract.AgentRunStarted{Run: number, Repository: approval.Repository, At: time.Now().UTC()})
+	at := time.Now().UTC()
+	if ctx.Err() != nil {
+		return
+	}
+	deps.Journal.Append(contract.AgentRunStarted{Run: number, Repository: approval.Repository, At: at})
 	task := contract.AgentTask{Repository: approval.Repository, OpenAIBaseURL: approval.OpenAIBaseURL, ReportInDescription: approval.ReportInDescription}
-	runs.Go(func() { run(ctx, deps, number, task) })
+	runs.Go(func() { runs.run(ctx, deps, number, task) })
 }
 
-func run(ctx context.Context, deps contract.Dependencies, number int, task contract.AgentTask) {
+func (runs *runGroup) run(ctx context.Context, deps contract.Dependencies, number int, task contract.AgentTask) {
 	repository := task.Repository
-	limited, cancel := context.WithTimeout(ctx, runLimit)
+	limited, cancel := context.WithTimeoutCause(ctx, runLimit, errRunLimit)
 	defer cancel()
-	result, err := deps.Agent.Work(limited, task)
+	var result contract.AgentResult
+	var err error
+	if ctx.Err() == nil {
+		result, err = deps.Agent.Work(limited, task)
+	}
 	finished := contract.AgentRunFinished{Run: number, Repository: repository, Tokens: result.Tokens}
 	switch {
+	case errors.Is(context.Cause(limited), errRunLimit):
+		finished.Outcome, finished.Reason = contract.OutcomeTimedOut, reasonOf(err)
 	case ctx.Err() != nil:
 		finished.Outcome, finished.Reason = contract.OutcomeInterrupted, reasonOf(err)
-	case errors.Is(limited.Err(), context.DeadlineExceeded):
-		finished.Outcome, finished.Reason = contract.OutcomeTimedOut, reasonOf(err)
 	case err != nil:
 		log.Printf("agent run for %s failed: %v", repository, err)
 		finished.Outcome, finished.Reason = contract.OutcomeFailed, err.Error()
@@ -194,23 +247,24 @@ func run(ctx context.Context, deps contract.Dependencies, number int, task contr
 	}
 	finished.At = time.Now().UTC()
 	if finished.Outcome == contract.OutcomeInterrupted {
-		awaitEarlierRuns(deps.Journal, number)
+		<-runs.stopped
+		finished.At = runs.stoppedAt
+		runs.awaitEarlierRuns(deps.Journal, number)
 	}
 	deps.Journal.Append(finished)
 }
 
-// awaitEarlierRuns lets the runs a stop cuts off together close in the order they started, so the
-// journal reads the same every time. Every earlier run stops too, so the wait is short; a run that
-// does not close in time is closed at the next start.
-func awaitEarlierRuns(journal contract.Journal, number int) {
-	for range 200 {
-		earlier := slices.ContainsFunc(domain.Runs(journal.Facts()), func(r domain.Run) bool {
+func (runs *runGroup) awaitEarlierRuns(journal contract.Journal, number int) {
+	changes, unsubscribe := journal.Subscribe()
+	defer unsubscribe()
+	for {
+		earlier := slices.ContainsFunc(domain.Runs(journal.Facts()[runs.firstFact:]), func(r domain.Run) bool {
 			return r.Number < number && r.Running()
 		})
 		if !earlier {
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
+		<-changes
 	}
 }
 

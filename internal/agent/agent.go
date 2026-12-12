@@ -193,13 +193,40 @@ func (realProcesses) Run(ctx context.Context, p Process) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = killDelay
-	cmd.Stdout = p.Stdout
-	cmd.Stderr = p.Stderr
-	if err := cmd.Start(); err != nil {
+
+	// Let Wait reap the parent before draining its pipes: a child can inherit both
+	// writers and would otherwise keep Wait blocked until WaitDelay.
+	stdout, out, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer stdout.Close()
+	stderr, errOut, err := os.Pipe()
+	if err != nil {
+		out.Close()
+		return err
+	}
+	defer stderr.Close()
+	cmd.Stdout, cmd.Stderr = out, errOut
+	err = cmd.Start()
+	out.Close()
+	errOut.Close()
+	if err != nil {
 		return fmt.Errorf("%w: %w", ErrNotStarted, err)
 	}
-	defer syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	return cmd.Wait()
+	drained := make(chan error, 2)
+	drain := func(dst io.Writer, src *os.File) {
+		_, err := io.Copy(dst, src)
+		drained <- err
+	}
+	go drain(p.Stdout, stdout)
+	go drain(p.Stderr, stderr)
+	err = cmd.Wait()
+	syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	deadline := time.Now().Add(killDelay)
+	stdout.SetReadDeadline(deadline)
+	stderr.SetReadDeadline(deadline)
+	return errors.Join(err, <-drained, <-drained)
 }
 
 func (c Codex) Work(ctx context.Context, task contract.AgentTask) (contract.AgentResult, error) {
@@ -469,7 +496,7 @@ func (u *usageCounter) count(line []byte) {
 	if json.Unmarshal(line, &event) != nil {
 		return
 	}
-	if event.Type == "error" && event.Message != "" {
+	if event.Type == "error" && event.Message != "" && !u.refused {
 		u.lastError = event.Message
 		if refusal.MatchString(event.Message) && u.giveUp != nil {
 			u.refused = true

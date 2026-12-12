@@ -38,6 +38,17 @@ func TestAdminAccess(t *testing.T) {
 		})
 	}
 
+	f.Run("a page that excludes the event stream", func(s *extensions.Scenario) {
+		s.Covers("ACCESS-1.1.2").
+			When(extensions.Anonymously(spec.Get("/runs").WithHeader("Accept", "text/html, text/event-stream;q=0"))).
+			Then("the browser goes to the sign-in page").
+			ExpectStatus(http.StatusSeeOther).
+			ExpectHeader("Location", "/login?next=%2Fruns").
+			ExpectHeader("WWW-Authenticate", "").
+			ExpectFacts().
+			Expect(s.GitHubNotAsked())
+	})
+
 	others := []struct {
 		name    string
 		request spec.Request
@@ -45,6 +56,7 @@ func TestAdminAccess(t *testing.T) {
 	}{
 		{"the runs panel", spec.Get("/runs/panel").WithHeader("HX-Request", "true"), "/login?next=%2Fruns%2Fpanel"},
 		{"the event stream", spec.Get("/runs/events").WithHeader("Accept", "text/event-stream"), "/login?next=%2Fruns%2Fevents"},
+		{"the event stream with a mixed-case media type", spec.Get("/runs/events").WithHeader("Accept", "Text/Event-Stream"), "/login?next=%2Fruns%2Fevents"},
 		{"the pull requests panel", spec.Get("/pulls/panel").WithHeader("HX-Request", "true"), "/login?next=%2Fpulls%2Fpanel"},
 		{"a connect", spec.Post("/repositories").WithForm("repo", "acme/web"), "/login"},
 		{"a disconnect", spec.Post("/repositories/acme/api/disconnect"), "/login"},
@@ -170,16 +182,20 @@ func TestAdminAccess(t *testing.T) {
 	})
 
 	f.Run("the sign-in page", func(s *extensions.Scenario) {
-		s.Covers("ACCESS-1.3.1").
+		s.Covers("ACCESS-1.3.1", "ACCESS-1.3.7").
 			When(extensions.Anonymously(spec.Get("/login?next=%2Fruns"))).
 			Then("it asks for the login and keeps where to go after").
 			ExpectStatus(http.StatusOK).
 			ExpectFacts().
 			ExpectText("h1", "Sign in").
-			ExpectElement(`form#sign-in-form[method="post"][action="/login"] input[name="user"]`).
-			ExpectElement(`#sign-in-form input[name="password"][type="password"]`).
+			ExpectText(`main p`, "Use the login you created during setup.").
+			ExpectText(`#sign-in-form label[for="user"]`, "User").
+			ExpectElement(`form#sign-in-form[method="post"][action="/login"] ui-input input#user[name="user"][required][autocomplete="username"][autocapitalize="none"][spellcheck="false"][autofocus]`).
+			ExpectText(`#sign-in-form label[for="password"]`, "Password").
+			ExpectElement(`#sign-in-form ui-password-input input#password[name="password"][type="password"][required][autocomplete="current-password"]`).
+			ExpectNoElement(`#sign-in-form [aria-invalid="true"]`).
 			ExpectElement(`#sign-in-form input[type="hidden"][name="next"][value="/runs"]`).
-			ExpectText("#sign-in-form button", "Sign in")
+			ExpectText(`#sign-in-form ui-button button[type="submit"]`, "Sign in")
 	})
 
 	for _, tt := range []struct{ name, next, to string }{
@@ -188,6 +204,10 @@ func TestAdminAccess(t *testing.T) {
 		{"with another site to go to", "//evil.example/", "/repositories"},
 		{"with a full address to go to", "https://evil.example/", "/repositories"},
 		{"with the sign-in page to go to", "/login", "/repositories"},
+		{"with a fragment on the sign-in page", "/login#sign-in-form", "/repositories"},
+		{"with a relative step back to the sign-in page", "/runs/../login?next=/pulls", "/repositories"},
+		{"with an escaped sign-in page", "/%6cogin", "/repositories"},
+		{"with a fragment on another page", "/runs#recent", "/runs#recent"},
 	} {
 		f.Run("sign in "+tt.name, func(s *extensions.Scenario) {
 			s.Covers("ACCESS-1.3.2").
@@ -200,18 +220,23 @@ func TestAdminAccess(t *testing.T) {
 		})
 	}
 
-	for _, tt := range []struct{ name, user, password string }{
-		{"a wrong password", "spec-operator", "guess"},
-		{"a wrong user", "admin", extensions.AdminPassword()},
+	for _, tt := range []struct{ name, user, password, focus string }{
+		{"a wrong password", "spec-operator", "guess", "password"},
+		{"a wrong user", "admin", extensions.AdminPassword(), "password"},
+		{"an empty user", "", extensions.AdminPassword(), "user"},
 	} {
 		f.Run("sign in with "+tt.name, func(s *extensions.Scenario) {
-			s.Covers("ACCESS-1.3.3").
+			s.Covers("ACCESS-1.3.3", "ACCESS-1.3.8").
 				When(signIn(tt.user, tt.password, "/runs")).
 				Then("no session starts and the form comes back").
 				ExpectStatus(http.StatusUnauthorized).
 				ExpectFacts().
 				Expect(s.NoSession()).
 				ExpectText(`[role="alert"]`, "The user or the password is wrong").
+				ExpectElement(`[role="alert"] #form-error`).
+				ExpectElementCount(`#sign-in-form input[aria-invalid="true"][aria-describedby="form-error"]`, 2).
+				ExpectElementCount(`#sign-in-form [autofocus]`, 1).
+				ExpectElement(`#sign-in-form input[name="` + tt.focus + `"][autofocus]`).
 				ExpectElement(`#sign-in-form input[name="user"][value="` + tt.user + `"]`).
 				ExpectNoElement(`#sign-in-form input[name="password"][value]`).
 				ExpectElement(`#sign-in-form input[name="next"][value="/runs"]`)

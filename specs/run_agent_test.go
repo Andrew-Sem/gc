@@ -766,20 +766,32 @@ func TestRunAgent(t *testing.T) {
 			ExpectFailureReasonWithout("1/5", "a deprecated setting", "failed to connect")
 	})
 
-	f.RunAgentOnRealGit("a refused request stops the run at once", func(s *extensions.AgentRun) {
+	f.RunAgentProcess("a refused request stops the run at once", func(s *extensions.AgentRun) {
 		s.Covers("AGENT-3.3.6").
 			GivenRepositoryWithCommits(1).
+			GivenAgentHangsWithChildProcess().
 			GivenAgentPrints(
 				`{"type":"turn.completed","usage":{"input_tokens":1200,"cached_input_tokens":900,"output_tokens":57}}`,
 				`{"type":"error","message":"Reconnecting... 1/5 (exceeded retry limit, last status: 429 Too Many Requests)"}`,
 			).
-			GivenAgentHangsWithChildProcess().
 			WhenAgentRuns().
 			Then("the run fails with the refusal instead of waiting, and Codex is gone").
 			ExpectFailure().
 			ExpectFailureReasonExactly("the agent failed: Reconnecting... 1/5 (exceeded retry limit, last status: 429 Too Many Requests)").
 			ExpectTokens(contract.TokenUsage{Input: 1200, Cached: 900, Output: 57}).
 			ExpectAgentLeftNothing()
+	})
+
+	f.RunAgent("the refusal remains the reason when more events are buffered", func(s *extensions.AgentRun) {
+		s.Covers("AGENT-3.3.6").
+			GivenRepositoryWithCommits(1).
+			GivenAgentPrints(`{"type":"error","message":"last status: 401 Unauthorized"}
+{"type":"error","message":"connection closed"}`).
+			WhenAgentRuns().
+			Then("the first refusal explains the failure").
+			ExpectFailure().
+			ExpectFailureReasonExactly("the agent failed: last status: 401 Unauthorized").
+			ExpectBranches(0, "gc/")
 	})
 
 	f.RunAgent("a server error does not stop the run", func(s *extensions.AgentRun) {
@@ -840,7 +852,19 @@ func TestRunAgent(t *testing.T) {
 			ExpectBranches(0, "gc/")
 	})
 
-	f.RunAgentOnRealGit("kill the agent and its processes when stopped", func(s *extensions.AgentRun) {
+	f.RunAgentProcess("a successful agent leaves a child holding its output open", func(s *extensions.AgentRun) {
+		s.Covers("AGENT-3.4.4").
+			GivenRepositoryWithCommits(1).
+			GivenAgentStartsChildProcess().
+			GivenAgentPrintsLast(`{"type":"turn.completed","usage":{"input_tokens":1200,"output_tokens":57}}`).
+			WhenAgentRuns().
+			Then("the result survives and the process is gone").
+			ExpectNoChange().
+			ExpectTokens(contract.TokenUsage{Input: 1200, Output: 57}).
+			ExpectAgentLeftNothing()
+	})
+
+	f.RunAgentProcess("kill the agent and its processes when stopped", func(s *extensions.AgentRun) {
 		s.Covers("AGENT-3.4.1", "AGENT-1.2.1").
 			GivenRepositoryWithCommits(1).
 			GivenAgentHangsWithChildProcess().
@@ -850,7 +874,7 @@ func TestRunAgent(t *testing.T) {
 			ExpectAgentLeftNothing()
 	})
 
-	f.RunAgentOnRealGit("a stopped run says what Codex reported last", func(s *extensions.AgentRun) {
+	f.RunAgentProcess("a stopped run says what Codex reported last", func(s *extensions.AgentRun) {
 		s.Covers("AGENT-3.4.3").
 			GivenRepositoryWithCommits(1).
 			GivenAgentPrints(
@@ -865,7 +889,7 @@ func TestRunAgent(t *testing.T) {
 			ExpectTokens(contract.TokenUsage{Input: 1200, Cached: 900, Output: 57})
 	})
 
-	f.RunAgentOnRealGit("a stopped run with nothing reported", func(s *extensions.AgentRun) {
+	f.RunAgentProcess("a stopped run with nothing reported", func(s *extensions.AgentRun) {
 		s.Covers("AGENT-3.4.3").
 			GivenRepositoryWithCommits(1).
 			GivenAgentHangsWithChildProcess().
@@ -904,6 +928,7 @@ func TestRunAgent(t *testing.T) {
 			GivenAgentAnswers(answer).
 			WhenAgentRuns().
 			Then("the report is committed with the change").
+			ExpectGitAuthenticated("spec-github-token").
 			ExpectReport("dead-code", report)
 	})
 

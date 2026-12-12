@@ -71,7 +71,8 @@ it is written to the journal, as for a webhook (HOOK-2 of the
 
 MERGE-2.2.3. A PR read that fails, or that lacks a field of `PrStateChanged`, writes no
 `PrStateChanged`. With merging on, it writes `MergeDeclined` with the reason "GitHub did not give
-the PR".
+the PR". Empty head or base names and invalid `state` or `mergeable` values count as missing
+fields, as in HOOK-2.1.2.
 
 MERGE-2.2.4. A closed PR gets no merge decision.
 
@@ -79,6 +80,13 @@ MERGE-2.2.5. The sweep also reads each of our PRs whose latest `PrStateChanged` 
 but not whether it was merged, as facts written before `gc` recorded merging do. A read that
 differs is written as in MERGE-2.2.2. A read that fails writes nothing, with merging on or off,
 and the next sweep tries again.
+
+MERGE-2.2.6. A PR read older than the latest known snapshot counts as a failed read
+(MERGE-2.2.3), not a basis for observing checks or merging.
+
+MERGE-2.2.7. If a different PR snapshot supersedes the read while the checks are in flight,
+the sweep discards those checks and treats the read as failed for the decision. A PR now
+closed still gets no decision (MERGE-2.2.4).
 
 #### MERGE-2.3. Observing the checks
 
@@ -95,6 +103,24 @@ the head, and the required checks: each a name and, when branch protection names
 MERGE-2.3.3. When either read fails, or GitHub has more check runs than its first page of 100
 gives, neither `CheckRunStateChanged` nor `RequiredChecksObserved` is written for that PR: a
 partial answer is never taken for the full set. The merge decision does not depend on it.
+
+MERGE-2.3.4. The observation lists `checks` in order, followed by the names from `contexts` not
+already named in `checks`, in their order. A name in both keeps its app restriction.
+
+MERGE-2.3.5. If the head changes while `gc` waits for the merge state, the sweep observes the
+checks of the new head before the merge decision.
+
+MERGE-2.3.6. `gc` requests all attempts (`filter=all`) with an installation token that can
+read checks (`checks: read`), so even earlier attempts of a repeated check are observed.
+
+MERGE-2.3.7. A check run page needs a `check_runs` array and a `total_count` equal to its
+length. Otherwise the check run read fails as in MERGE-2.3.3.
+
+MERGE-2.3.8. If any check run belongs to a head other than the one requested, the entire
+check run read fails as in MERGE-2.3.3.
+
+MERGE-2.3.9. A branch answer that does not name the requested base, or lists a required check
+without a name, counts as an unreadable branch (MERGE-2.3.3, MERGE-3.1.3).
 
 ### MERGE-3. Deciding to merge
 
@@ -128,6 +154,16 @@ null and the first two conditions hold, `gc` reads the PR again after 2, 4, 8, a
 stopping at the first read with `mergeable` not null; that read decides. A read that differs from
 the known state is written as `PrStateChanged` (MERGE-2.2.2). A read that fails during the waiting
 counts as one with `mergeable` null.
+
+MERGE-3.1.6. When a retry finds the PR mergeable, `gc` checks the current base branch again.
+If the base or its required checks changed, the new requirements are observed as in MERGE-2.3
+and decide the gate, not the old ones.
+
+MERGE-3.1.7. If merging is off or the repository is disconnected when a retry is due, the wait
+ends without another PR read, a merge decision, or a merge.
+
+MERGE-3.1.8. A retry older than the latest known PR snapshot counts as a failed retry
+(MERGE-3.1.5), even if it says the PR is mergeable.
 
 #### MERGE-3.2. Merging
 

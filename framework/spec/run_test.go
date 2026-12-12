@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/Andrew-Sem/gc/framework/journal"
 )
@@ -588,6 +589,41 @@ func TestRunChecksHeaders(t *testing.T) {
 			}
 			if problems := s.Run(app); !reflect.DeepEqual(problems, tt.want) {
 				t.Errorf("run returned %q, want %q", problems, tt.want)
+			}
+		})
+	}
+}
+
+type stamped struct {
+	At    time.Time
+	Items []time.Time
+}
+
+func (stamped) fact() {}
+
+func TestRunComparesTimesByInstant(t *testing.T) {
+	instant := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
+	otherZone := instant.In(time.FixedZone("UTC+4", 4*3600))
+	now := time.Now()
+	nowNoMono := now.Round(0).UTC()
+
+	for _, tt := range []struct {
+		name    string
+		written stamped
+		want    stamped
+		n       int
+	}{
+		{"different location same instant", stamped{At: otherZone, Items: []time.Time{otherZone}}, stamped{At: instant, Items: []time.Time{instant}}, 0},
+		{"monotonic reading stripped", stamped{At: now}, stamped{At: nowNoMono}, 0},
+		{"different instant", stamped{At: instant.Add(time.Second)}, stamped{At: instant}, 1},
+		{"nil slice vs empty slice", stamped{At: instant, Items: []time.Time{}}, stamped{At: instant}, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &Scenario[fact]{}
+			s.WhenAction(func(j *journal.Journal[fact]) { j.Append(tt.written) }).
+				ExpectFacts(tt.want)
+			if problems := s.Run(nil); len(problems) != tt.n {
+				t.Errorf("run returned %q, want %d problems", problems, tt.n)
 			}
 		})
 	}

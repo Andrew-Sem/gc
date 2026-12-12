@@ -1,54 +1,49 @@
+@layer ui-sdk;
 @import "tailwindcss" source(none);
 
 @source "../*.templ";
 @source "../*.go";
 @source "../../internal/web/*.templ";
 
-/* shadcn/ui neutral theme */
 :root {
   --radius: 0.625rem;
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --success: oklch(0.627 0.17 149.214);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
+  --background: #f6f8f8;
+  --foreground: #172522;
+  --card: #fff;
+  --primary: #11634d;
+  --primary-foreground: #fff;
+  --muted: #edf2f1;
+  --muted-foreground: #536462;
+  --accent: #ddf2e9;
+  --accent-foreground: #10513f;
+  --destructive: #b1223c;
+  --success: #126546;
+  --border: #dce4e2;
+  --input: #81928f;
+  --ring: #087657;
+  --card-foreground: var(--foreground);
+  --popover: var(--card);
+  --popover-foreground: var(--foreground);
+  --secondary: var(--muted);
+  --secondary-foreground: var(--foreground);
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: oklch(0.145 0 0);
-    --foreground: oklch(0.985 0 0);
-    --card: oklch(0.205 0 0);
-    --card-foreground: oklch(0.985 0 0);
-    --popover: oklch(0.205 0 0);
-    --popover-foreground: oklch(0.985 0 0);
-    --primary: oklch(0.922 0 0);
-    --primary-foreground: oklch(0.205 0 0);
-    --secondary: oklch(0.269 0 0);
-    --secondary-foreground: oklch(0.985 0 0);
-    --muted: oklch(0.269 0 0);
-    --muted-foreground: oklch(0.708 0 0);
-    --accent: oklch(0.269 0 0);
-    --accent-foreground: oklch(0.985 0 0);
-    --destructive: oklch(0.704 0.191 22.216);
-    --success: oklch(0.723 0.192 149.579);
-    --border: oklch(1 0 0 / 10%);
-    --input: oklch(1 0 0 / 15%);
-    --ring: oklch(0.556 0 0);
+    --background: #111615;
+    --foreground: #ecf2f0;
+    --card: #19201f;
+    --primary: #81dfba;
+    --primary-foreground: #0c3025;
+    --muted: #262f2e;
+    --muted-foreground: #acbcb8;
+    --accent: #1d4035;
+    --accent-foreground: #9ceaca;
+    --destructive: #ff9aab;
+    --success: #88e4b7;
+    --border: #33403e;
+    --input: #738983;
+    --ring: #81dfba;
   }
 }
 
@@ -84,6 +79,10 @@
   }
   html {
     color-scheme: light dark;
+    scroll-padding-top: 7rem;
+    @media (width >= 48rem) {
+      scroll-padding-top: 1rem;
+    }
   }
   body {
     @apply bg-background text-foreground antialiased;
@@ -108,5 +107,75 @@
     border-right-color: transparent;
     border-radius: 9999px;
     animation: spin 0.6s linear infinite;
+  }
+}
+
+@layer components {
+  ui-otp-input:not(:defined) {
+    position: relative;
+  }
+  ui-otp-input:not(:defined) > ui-otp-input-control {
+    display: contents;
+  }
+  ui-otp-input:not(:defined) > ui-otp-input-control > input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--input);
+    background: var(--card);
+    padding: 0 0.75rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 1rem;
+    text-transform: uppercase;
+  }
+  :is(a, button, summary, input):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  :is(#runs, #pulls) {
+    overflow-wrap: anywhere;
+  }
+  @media (width < 64rem) {
+    :is(#runs, #pulls) {
+      display: block;
+      thead {
+        @apply sr-only;
+      }
+      tbody {
+        display: block;
+      }
+      tr {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 0.5rem;
+        padding: 1rem;
+      }
+      td[data-cell] {
+        display: grid;
+        grid-template-columns: 5rem minmax(0, 1fr);
+        gap: 0.5rem;
+        align-items: baseline;
+        padding: 0;
+      }
+      td[data-cell]::before {
+        content: attr(data-label) / "";
+        color: var(--muted-foreground);
+        font-size: 0.8125rem;
+        font-weight: 400;
+      }
+      td[data-cell]:empty {
+        display: none;
+      }
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0s !important;
+    animation-duration: 0s !important;
+    animation-iteration-count: 1 !important;
   }
 }

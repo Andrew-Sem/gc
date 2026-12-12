@@ -188,7 +188,7 @@ AGENT-3.3.6. When an `error` event says that Codex's requests ended with a clien
 status: ` and a 4xx code (429 when the quota is used up, 401 or 403 for a key the API does not
 take), retrying cannot help: the run stops Codex at once, with the processes it started, and fails
 with the reason "the agent failed: " and that message. Codex itself keeps retrying such requests
-for hours.
+for hours. The first refusal stays the reason even if other events are already buffered.
 
 #### AGENT-3.4. Stopping
 
@@ -200,6 +200,9 @@ a connection that never answers.
 AGENT-3.4.3. A run stopped while Codex works fails with the reason "the agent was stopped",
 followed by ": " and the message of the last `error` event (AGENT-3.3.5) when Codex reported one.
 It returns the tokens of the turns Codex finished.
+
+AGENT-3.4.4. When Codex exits successfully and a child still holds its output open, `gc` stops
+that child and uses the completed result, including the tokens, without waiting for the child to exit on its own.
 
 #### AGENT-3.5. The report
 

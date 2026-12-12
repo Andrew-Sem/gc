@@ -9,7 +9,6 @@ import (
 	"sync"
 
 	"github.com/Andrew-Sem/gc/framework/spec"
-
 	"github.com/Andrew-Sem/gc/internal/web"
 	"github.com/Andrew-Sem/gc/specs/contract"
 )
@@ -52,9 +51,9 @@ func (v *memoryVault) snapshot() map[string]string {
 	return maps.Clone(v.values)
 }
 
-func fakeAppKeyPEM() string {
+var fakeAppKeyPEM = sync.OnceValue(func() string {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(fakeAppKey())}))
-}
+})
 
 // The operator's password is hashed with one round: the specs check every request, and the
 // rounds are part of the hash, so gc reads it like any other.

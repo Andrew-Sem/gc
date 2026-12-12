@@ -83,6 +83,9 @@ STORE-3.1.3. If the journal file is in use by another running `gc`, the second `
 non-zero status and prints "cannot open the journal at" followed by the path. The first keeps
 working.
 
+STORE-3.1.4. `GC_DB` names a file literally. Even `:memory:` or a name containing `?` stores
+facts in the file with that name, not in memory or in a different file.
+
 #### STORE-3.2. Reading it
 
 STORE-3.2.1. If the journal file has a fact of a kind this `gc` does not know, or a fact it cannot
@@ -91,6 +94,8 @@ path. It does not skip the fact: state built from part of the journal would be w
 anyone noticing.
 
 STORE-3.2.2. A fact whose data is JSON `null` is a fact `gc` cannot parse.
+
+STORE-3.2.3. A fact whose data is not valid UTF-8 is a fact `gc` cannot parse.
 
 ### STORE-4. Secrets
 

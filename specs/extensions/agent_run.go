@@ -66,9 +66,10 @@ type AgentRun struct {
 	whens        int
 	runs         int
 	stopped      bool
+	hasChild     bool
 	expectFails  bool
 
-	gitAuthenticated map[string]string
+	gitAuthenticated sync.Map
 
 	token         string
 	tokensExpire  bool
@@ -90,15 +91,17 @@ type AgentRun struct {
 	cloneCredentials string
 	vault            *memoryVault
 
-	realGit    bool
-	steps      []fakeStep
-	finalSteps []fakeStep
-	world      *fakeWorld
+	realGit     bool
+	realProcess bool
+	steps       []fakeStep
+	finalSteps  []fakeStep
+	world       *fakeWorld
 
-	gitServer  *httptest.Server
-	gitBackend *cgi.Handler
-	silent     string
-	cleanups   []func()
+	inspectGit   bool
+	copyWorkTree bool
+	gitBackend   *cgi.Handler
+	silent       string
+	cleanups     []func()
 
 	remote              string
 	records             string
@@ -120,15 +123,21 @@ func (f *Feature) RunAgent(name string, describe func(*AgentRun)) {
 	})
 }
 
-// RunAgentOnRealGit runs the agent with real git and a real Codex process, for promises about
-// what git and the operating system do.
-func (f *Feature) RunAgentOnRealGit(name string, describe func(*AgentRun)) {
+func (f *Feature) RunAgentProcess(name string, describe func(*AgentRun)) {
 	f.t.Helper()
 	f.core.RunCustomParallel(name, func() spec.Custom {
 		a := newAgentRun()
-		a.realGit = true
+		a.realProcess = true
 		describe(a)
 		return a
+	})
+}
+
+func (f *Feature) RunAgentOnRealGit(name string, describe func(*AgentRun)) {
+	f.t.Helper()
+	f.RunAgentProcess(name, func(a *AgentRun) {
+		a.realGit = true
+		describe(a)
 	})
 }
 
@@ -312,7 +321,11 @@ func (a *AgentRun) GivenCloneStalls() *AgentRun {
 }
 
 func (a *AgentRun) GivenAgentChanges(file, content string) *AgentRun {
-	return a.both(fmt.Sprintf(`mkdir -p "$(dirname %[1]s)"; printf '%%s' %[2]s > %[1]s`, shellQuote(file), shellQuote(content)), func(f *fakeCodexRun) error {
+	script := fmt.Sprintf(`printf '%%s' %s > %s`, shellQuote(content), shellQuote(file))
+	if dir := filepath.Dir(file); dir != "." {
+		script = "mkdir -p " + shellQuote(dir) + "; " + script
+	}
+	return a.both(script, func(f *fakeCodexRun) error {
 		target := filepath.Join(f.dir, file)
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return err
@@ -389,11 +402,15 @@ func (a *AgentRun) GivenCloneURLHolds(credentials string) *AgentRun {
 	return a
 }
 
+func (a *AgentRun) GivenAgentStartsChildProcess() *AgentRun {
+	a.hasChild = true
+	return a.both(`sleep 120 &
+echo $! > "$records/child"`, func(*fakeCodexRun) error { return errors.New("a child process needs RunAgentProcess") })
+}
+
 func (a *AgentRun) GivenAgentHangsWithChildProcess() *AgentRun {
-	return a.bothFinal(`sleep 120 &
-echo $! > "$records/child"
-touch "$records/hanging"
-wait`, func(*fakeCodexRun) error { return errors.New("a hanging child process needs RunAgentOnRealGit") })
+	return a.GivenAgentStartsChildProcess().bothFinal(`: > "$records/hanging"
+wait`, func(*fakeCodexRun) error { return errors.New("a hanging process needs RunAgentProcess") })
 }
 
 func (a *AgentRun) WhenAgentRuns() *AgentRun {
@@ -660,7 +677,7 @@ func (a *AgentRun) ExpectFolderEmpty(name string) *AgentRun {
 
 func (a *AgentRun) ExpectAgentNotStarted() *AgentRun {
 	return a.expect(func() []spec.Problem {
-		if _, err := os.Stat(filepath.Join(a.records, "args")); err == nil {
+		if _, err := a.readRecord("args"); err == nil {
 			return agentProblems("expected the agent not to start")
 		}
 		return nil
@@ -668,6 +685,7 @@ func (a *AgentRun) ExpectAgentNotStarted() *AgentRun {
 }
 
 func (a *AgentRun) ExpectAgentSaw(want AgentSaw) *AgentRun {
+	a.inspectGit = a.inspectGit || want.Commits != 0 || want.Branch != "" || want.InWorkingCopy
 	return a.expect(func() []spec.Problem {
 		var problems []spec.Problem
 		if want.Commits != 0 && a.record("commits") != strconv.Itoa(want.Commits) {
@@ -711,7 +729,7 @@ func (a *AgentRun) ExpectGitAuthenticated(token string) *AgentRun {
 	return a.expect(func() []spec.Problem {
 		var problems []spec.Problem
 		for _, service := range []string{"git-upload-pack", "git-receive-pack"} {
-			if got := a.gitAuthenticated[service]; got != token {
+			if got, _ := a.gitAuthenticated.Load(service); got != token {
 				problems = append(problems, agentProblems("expected %s with token %q, got %q", service, token, got)...)
 			}
 		}
@@ -729,10 +747,14 @@ func (a *AgentRun) ExpectTokensLimitedToTheRepository() *AgentRun {
 		var problems []spec.Problem
 		for _, body := range a.tokenRequests {
 			var request struct {
-				Repositories []string `json:"repositories"`
+				Repositories []string          `json:"repositories"`
+				Permissions  map[string]string `json:"permissions"`
 			}
 			if json.Unmarshal([]byte(body), &request) != nil || !slices.Equal(request.Repositories, []string{"api"}) {
 				problems = append(problems, agentProblems("expected a token for the repository api alone, asked with %s", body)...)
+			}
+			if !maps.Equal(request.Permissions, map[string]string{"contents": "write", "pull_requests": "write"}) {
+				problems = append(problems, agentProblems("expected only contents and pull requests write access, asked with %s", body)...)
 			}
 		}
 		return problems
@@ -757,7 +779,10 @@ func (a *AgentRun) tokenValid(token string) bool {
 	if !slices.Contains(a.tokensIssued, token) {
 		return false
 	}
-	if _, err := os.Stat(filepath.Join(a.records, "tokens-expired")); a.tokensExpire && err == nil {
+	if a.tokensExpire {
+		if _, err := os.Stat(filepath.Join(a.records, "tokens-expired")); err != nil {
+			return true
+		}
 		return token == a.tokensIssued[len(a.tokensIssued)-1] && len(a.tokensIssued) > 1
 	}
 	return true
@@ -828,6 +853,7 @@ func (a *AgentRun) ExpectAgentEnvWithout(texts ...string) *AgentRun {
 }
 
 func (a *AgentRun) ExpectWorkingCopyWithout(text string) *AgentRun {
+	a.copyWorkTree = true
 	return a.expect(func() []spec.Problem {
 		copied := filepath.Join(a.records, "copy")
 		var problems []spec.Problem
@@ -864,6 +890,9 @@ func (a *AgentRun) ExpectAgentLeftNothing() *AgentRun {
 				problems = append(problems, agentProblems("expected %s to be removed", path)...)
 			}
 		}
+		if a.hasChild && a.record("child") == "" {
+			problems = append(problems, agentProblems("the agent did not record its child process")...)
+		}
 		for _, name := range []string{"pid", "child"} {
 			if pid, err := strconv.Atoi(a.record(name)); err == nil && !processGone(pid) {
 				problems = append(problems, agentProblems("expected the agent's process %d to be gone", pid)...)
@@ -884,22 +913,6 @@ func processGone(pid int) bool {
 	return false
 }
 
-func (a *AgentRun) openLeftovers() {
-	for _, name := range []string{"cwd", "home", "tmp"} {
-		folder := a.record(name)
-		if folder == "" {
-			continue
-		}
-		filepath.WalkDir(folder, func(path string, entry fs.DirEntry, _ error) error {
-			if entry != nil && entry.IsDir() {
-				os.Chmod(path, 0o700)
-			}
-			return nil
-		})
-		os.RemoveAll(folder)
-	}
-}
-
 func (a *AgentRun) Run() []spec.Problem {
 	if a.whens != 1 {
 		return agentProblems("expected one When call, got %d", a.whens)
@@ -918,25 +931,20 @@ func (a *AgentRun) Run() []spec.Problem {
 	if err := os.MkdirAll(a.records, 0o700); err != nil {
 		return agentProblems("cannot create a folder: %v", err)
 	}
-	if err := a.prepareRecords(root); err != nil {
+	if err := a.prepareRecords(); err != nil {
 		return agentProblems("cannot prepare the records: %v", err)
 	}
-	defer a.openLeftovers()
-	defer a.killLeftovers()
+	if a.realProcess {
+		defer a.killLeftovers()
+	}
 	defer func() {
 		for _, cleanup := range a.cleanups {
 			cleanup()
 		}
 	}()
-	var codex agent.Codex
-	var problems []spec.Problem
-	if a.realGit {
-		codex, problems = a.realCodex(root)
-	} else {
-		codex, problems = a.fakeCodex(root)
-	}
-	if len(problems) > 0 {
-		return problems
+	codex, err := a.codex(root)
+	if err != nil {
+		return agentProblems("cannot prepare the agent: %v", err)
 	}
 	for range a.runs {
 		if problems := a.work(codex); len(problems) > 0 {
@@ -944,7 +952,7 @@ func (a *AgentRun) Run() []spec.Problem {
 		}
 	}
 
-	problems = a.schemaProblems()
+	problems := a.schemaProblems()
 	if a.panicked != nil {
 		problems = append(problems, agentProblems("the run panicked: %v", a.panicked)...)
 	}
@@ -960,52 +968,49 @@ func (a *AgentRun) Run() []spec.Problem {
 	return problems
 }
 
-func (a *AgentRun) realCodex(root string) (agent.Codex, []spec.Problem) {
-	if !a.noRepository {
-		if err := a.createRemote(root); err != nil {
-			return agent.Codex{}, agentProblems("cannot create the repository: %v", err)
+func (a *AgentRun) codex(root string) (agent.Codex, error) {
+	c := agent.Codex{Binary: "codex", Environ: a.environ(root), Vault: a.vault}
+	if a.realProcess {
+		binary, err := fakeAgentBinary()
+		if err != nil {
+			return c, err
+		}
+		c.Binary = binary
+		if err := os.WriteFile(filepath.Join(root, "scenario.sh"), []byte(a.scenarioScript()), 0o600); err != nil {
+			return c, err
 		}
 	}
-	binary, err := fakeAgentBinary()
-	if err != nil {
-		return agent.Codex{}, agentProblems("cannot write the fake agent: %v", err)
+	if a.realGit {
+		if !a.noRepository && !a.cloneStalls {
+			if err := a.createRemote(); err != nil {
+				return c, err
+			}
+		}
+		server, err := a.startGitHub(filepath.Join(root, "git"))
+		if err != nil {
+			return c, err
+		}
+		a.cleanups = append(a.cleanups, server.Close)
+		c.GitHub = contract.GitHub{APIURL: server.URL}
+		return c, nil
 	}
-	if err := os.WriteFile(filepath.Join(root, "scenario.sh"), []byte(a.scenarioScript()), 0o600); err != nil {
-		return agent.Codex{}, agentProblems("cannot write the fake agent's script: %v", err)
-	}
-	server, err := a.startGitHub(filepath.Join(root, "git"))
-	if err != nil {
-		return agent.Codex{}, agentProblems("cannot start the fake GitHub: %v", err)
-	}
-	a.cleanups = append(a.cleanups, server.Close)
-	return agent.Codex{
-		Binary:  binary,
-		Environ: a.environ(root),
-		GitHub:  contract.GitHub{APIURL: server.URL},
-		Vault:   a.vault,
-	}, nil
-}
-
-func (a *AgentRun) fakeCodex(root string) (agent.Codex, []spec.Problem) {
 	if a.otherRemote || a.gitlink || a.cloneStalls {
-		return agent.Codex{}, agentProblems("this scenario is about real git; run it with RunAgentOnRealGit")
+		return c, errors.New("this scenario needs RunAgentOnRealGit")
 	}
 	a.world = &fakeWorld{run: a, remote: &fakeRemote{branches: map[string]*fakeCommit{}}, clones: map[string]*fakeClone{}}
 	if !a.noRepository {
 		a.world.remote = newFakeRemote(a.commits, a.seedFiles)
 	}
-	return agent.Codex{
-		Binary:    "codex",
-		Environ:   a.environ(root),
-		GitHub:    contract.GitHub{APIURL: fakeGitHubAddress, Transport: a.world.transport()},
-		Vault:     a.vault,
-		Git:       a.world,
-		Processes: fakeProcesses{world: a.world},
-	}, nil
+	c.GitHub = contract.GitHub{APIURL: fakeGitHubAddress, Transport: a.world.transport()}
+	c.Git = a.world
+	if !a.realProcess {
+		c.Processes = fakeProcesses{world: a.world}
+	}
+	return c, nil
 }
 
 func (a *AgentRun) schemaProblems() []spec.Problem {
-	raw, err := os.ReadFile(filepath.Join(a.records, "schema"))
+	raw, err := a.readRecord("schema")
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -1107,30 +1112,33 @@ func (a *AgentRun) cloneURL(server string) string {
 	return address
 }
 
+var gitExecPath = sync.OnceValues(func() (string, error) {
+	out, err := exec.Command("git", "--exec-path").Output()
+	return strings.TrimSpace(string(out)), err
+})
+
 func (a *AgentRun) startGitHub(gitRoot string) (*httptest.Server, error) {
-	gitPath, err := exec.Command("git", "--exec-path").Output()
+	gitPath, err := gitExecPath()
 	if err != nil {
 		return nil, err
 	}
 	a.gitBackend = &cgi.Handler{
-		Path: filepath.Join(strings.TrimSpace(string(gitPath)), "git-http-backend"),
+		Path: filepath.Join(gitPath, "git-http-backend"),
 		Root: "/git",
 		Env:  []string{"GIT_PROJECT_ROOT=" + gitRoot, "GIT_HTTP_EXPORT_ALL=1", "PATH=" + os.Getenv("PATH")},
 	}
 	if a.cloneStalls {
+		var err error
 		if a.silent, err = a.silentAddress(); err != nil {
 			return nil, err
 		}
 	}
 	var server *httptest.Server
 	server = httptest.NewServer(a.githubHandler(func() string { return server.URL }))
-	a.gitServer = server
 	return server, nil
 }
 
 func (a *AgentRun) githubHandler(address func() string) http.Handler {
-	a.gitAuthenticated = map[string]string{}
-	var authenticated sync.Mutex
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		switch {
@@ -1160,9 +1168,7 @@ func (a *AgentRun) githubHandler(address func() string) http.Handler {
 				return
 			}
 			if service := gitService(r); service != "" {
-				authenticated.Lock()
-				a.gitAuthenticated[service] = password
-				authenticated.Unlock()
+				a.gitAuthenticated.Store(service, password)
 			}
 			a.gitBackend.ServeHTTP(w, r)
 		default:
@@ -1200,13 +1206,20 @@ func (a *AgentRun) otherRemotePath() string {
 	return filepath.Join(filepath.Dir(a.remote), "other.git")
 }
 
-func (a *AgentRun) prepareRecords(root string) error {
+func (a *AgentRun) prepareRecords() error {
 	if err := os.Mkdir(filepath.Join(a.records, "outside"), 0o700); err != nil {
 		return err
 	}
 	command := fmt.Sprintf("#!/bin/sh\necho \"$0 $*\" >> %s\nexit 1\n", shellQuote(filepath.Join(a.records, "command-ran")))
 	if err := os.WriteFile(filepath.Join(a.records, "command.sh"), []byte(command), 0o700); err != nil {
 		return err
+	}
+	for file, needed := range map[string]bool{"inspect-git": a.inspectGit, "copy-work-tree": a.copyWorkTree} {
+		if needed {
+			if err := os.WriteFile(filepath.Join(a.records, file), nil, 0o600); err != nil {
+				return err
+			}
+		}
 	}
 	if a.otherRemote {
 		if _, err := specGit("init", "--bare", "--initial-branch=main", a.otherRemotePath()); err != nil {
@@ -1228,71 +1241,36 @@ func gitService(r *http.Request) string {
 	return path.Base(r.URL.Path)
 }
 
-// Every scenario with the same starting repository copies one built for the whole spec run:
-// building it takes six git commands, copying it takes none.
-var builtRemotes struct {
-	mu     sync.Mutex
-	dir    string
-	remote map[string]*builtRemote
-}
+// Copy a read-only seed per scenario so parallel pushes never share a repository.
+var builtRemotes sync.Map
 
-type builtRemote struct {
-	once sync.Once
-	path string
-	err  error
-}
-
-func (a *AgentRun) createRemote(root string) error {
+func (a *AgentRun) createRemote() error {
 	key := fmt.Sprintf("%d %t %q", a.commits, a.gitlink, a.seedFiles)
-	builtRemotes.mu.Lock()
-	if builtRemotes.remote == nil {
-		builtRemotes.remote = map[string]*builtRemote{}
-	}
-	built := builtRemotes.remote[key]
-	if built == nil {
-		built = &builtRemote{}
-		builtRemotes.remote[key] = built
-	}
-	builtRemotes.mu.Unlock()
-	built.once.Do(func() {
-		builtRemotes.mu.Lock()
-		if builtRemotes.dir == "" {
-			builtRemotes.dir, built.err = os.MkdirTemp("", "gc-spec-remotes-")
+	build, _ := builtRemotes.LoadOrStore(key, sync.OnceValues(func() (string, error) {
+		root, err := os.MkdirTemp("", "remote-")
+		if err != nil {
+			return "", err
 		}
-		dir := builtRemotes.dir
-		builtRemotes.mu.Unlock()
-		if built.err != nil {
-			return
-		}
-		var build string
-		if build, built.err = os.MkdirTemp(dir, "remote-"); built.err != nil {
-			return
-		}
-		built.path = filepath.Join(build, "api.git")
-		built.err = a.buildRemote(build, built.path)
-	})
-	if built.err != nil {
-		return built.err
+		remote := filepath.Join(root, "api.git")
+		return remote, a.buildRemote(root, remote)
+	}))
+	remote, err := build.(func() (string, error))()
+	if err != nil {
+		return err
 	}
-	return os.CopyFS(a.remote, os.DirFS(built.path))
-}
-
-func removeBuiltRemotes() {
-	if builtRemotes.dir != "" {
-		os.RemoveAll(builtRemotes.dir)
-	}
+	return os.CopyFS(a.remote, os.DirFS(remote))
 }
 
 func (a *AgentRun) buildRemote(root, remote string) error {
 	seed := filepath.Join(root, "seed")
-	for _, args := range [][]string{
-		{"init", "--bare", "--initial-branch=main", remote},
-		{"-C", remote, "config", "http.receivepack", "true"},
-		{"init", "--initial-branch=main", seed},
-	} {
-		if _, err := specGit(args...); err != nil {
-			return err
-		}
+	if err := os.Mkdir(seed, 0o700); err != nil {
+		return err
+	}
+	if _, err := specGit("init", "--bare", "--template=", "--initial-branch=main", remote); err != nil {
+		return err
+	}
+	git := func(args ...string) (string, error) {
+		return specGit(append([]string{"--git-dir=" + remote, "--work-tree=" + seed}, args...)...)
 	}
 	for file, content := range a.seedFiles {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(seed, file)), 0o700); err != nil {
@@ -1307,26 +1285,26 @@ func (a *AgentRun) buildRemote(root, remote string) error {
 		if err := os.WriteFile(filepath.Join(seed, file), []byte(file), 0o600); err != nil {
 			return err
 		}
-		if _, err := specGit("-C", seed, "add", "."); err != nil {
+		if _, err := git("add", "--all"); err != nil {
 			return err
 		}
-		if _, err := specGit("-C", seed, "commit", "--message", file); err != nil {
+		if _, err := git("commit", "--message", file); err != nil {
 			return err
 		}
 	}
 	if a.gitlink {
-		head, err := specGit("-C", seed, "rev-parse", "HEAD")
+		head, err := git("rev-parse", "HEAD")
 		if err != nil {
 			return err
 		}
-		if _, err := specGit("-C", seed, "update-index", "--add", "--cacheinfo", "160000,"+strings.TrimSpace(head)+",sub"); err != nil {
+		if _, err := git("update-index", "--add", "--cacheinfo", "160000,"+strings.TrimSpace(head)+",sub"); err != nil {
 			return err
 		}
-		if _, err := specGit("-C", seed, "commit", "--message", "gitlink"); err != nil {
+		if _, err := git("commit", "--message", "gitlink"); err != nil {
 			return err
 		}
 	}
-	_, err := specGit("-C", seed, "push", remote, "main")
+	_, err := git("config", "http.receivepack", "true")
 	return err
 }
 
@@ -1348,8 +1326,17 @@ func (a *AgentRun) scenarioScript() string {
 	return strings.ReplaceAll(strings.Join(append(slices.Clone(a.script), a.finalScript...), "\n"), recordsPlaceholder, a.records) + "\n"
 }
 
+func (a *AgentRun) readRecord(name string) ([]byte, error) {
+	if a.world != nil {
+		if value, ok := a.world.recorded[name]; ok {
+			return []byte(value), nil
+		}
+	}
+	return os.ReadFile(filepath.Join(a.records, name))
+}
+
 func (a *AgentRun) record(name string) string {
-	content, err := os.ReadFile(filepath.Join(a.records, name))
+	content, err := a.readRecord(name)
 	if err != nil {
 		return ""
 	}
@@ -1357,7 +1344,7 @@ func (a *AgentRun) record(name string) string {
 }
 
 func (a *AgentRun) agentArgs() []string {
-	content, err := os.ReadFile(filepath.Join(a.records, "args"))
+	content, err := a.readRecord("args")
 	if err != nil {
 		return nil
 	}
@@ -1370,7 +1357,7 @@ func (a *AgentRun) agentEnv() []string {
 
 func (a *AgentRun) killLeftovers() {
 	for _, name := range []string{"pid", "child"} {
-		if pid, err := strconv.Atoi(a.record(name)); err == nil {
+		if pid, err := strconv.Atoi(a.record(name)); err == nil && pid > 1 {
 			syscall.Kill(pid, syscall.SIGKILL)
 		}
 	}

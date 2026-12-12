@@ -39,6 +39,9 @@ HISTORY-1.1.2. Rows go from the highest run number to the lowest.
 
 HISTORY-1.1.3. With no runs, the page shows "No runs yet" and no rows.
 
+HISTORY-1.1.6. In place of an empty table, the runs panel offers "Start a run from Repositories."
+with `a#runs-repositories` linking "Repositories" to `/repositories`.
+
 HISTORY-1.1.4. The runs page includes the shared interface head `ui.Head`.
 
 HISTORY-1.1.5. Opening the page writes no facts.
@@ -54,6 +57,10 @@ HISTORY-1.2.3. A run of a repository that was disconnected stays on the page.
 HISTORY-1.2.4. Two runs of one repository working at the same time have a row each.
 
 HISTORY-1.2.5. The repository cell links to the run page of its row: `a[href="/runs/<number>"]`.
+
+HISTORY-1.2.6. The table is named "Agent runs". Its `th[scope="col"]` headings are Repository,
+Started, Duration, Tokens and Status, in that order. Each cell repeats its heading in `data-label`
+for narrow screens.
 
 #### HISTORY-1.3. The status
 
@@ -130,6 +137,17 @@ HISTORY-3.1.3. The panel asks for itself once a minute even with no new facts, b
 of a running run grows without any. This is the `every 60s` in HISTORY-3.1.2.
 
 HISTORY-3.1.4. `GET /runs/panel` writes no facts.
+
+HISTORY-3.1.5. The run link has id `run-link-<run>` and the accessible name "<owner/name>, run #<run>".
+
+HISTORY-3.1.6. The PR link has id `run-pr-<run>` and the accessible name "PR #<number> in
+<owner/name> on GitHub".
+
+HISTORY-3.1.7. The explanation has id `run-explanation-<run>`. Its summary has id `run-why-<run>`
+and the accessible name "Why run #<run> opened no PR".
+
+HISTORY-3.1.8. Each explanation on the page and in the refreshed panel carries `hx-preserve`
+so live updates keep it open while the operator reads it.
 
 #### HISTORY-3.2. The event stream
 
@@ -213,3 +231,6 @@ and writes no facts. On the page and in that answer, the panel has
 
 HISTORY-4.3.2. The run page opens the event stream and fires `runs-changed` as the runs page does
 (HISTORY-3.3).
+
+HISTORY-4.3.3. The run panel uses the same PR link id and accessible name as the runs panel
+(HISTORY-3.1.6).

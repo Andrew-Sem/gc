@@ -52,6 +52,15 @@ SET-1.1.4. The settings page of a repository that is not connected answers 404 w
 
 SET-1.1.5. Opening the settings page writes no facts.
 
+SET-1.1.6. `#setting-pace` and `#setting-limit` have labels "Pace" and "Maximum open" and
+reference their hints with `aria-describedby`: "1 to 168 hours. Set to 0 to use Run now only."
+and "1 to 100 PRs. No new PR opens at the limit."
+
+SET-1.1.7. The form posts to its settings path even without htmx.
+
+SET-1.1.8. The `hx-target` of the form is `closest #settings-panel` so saving cannot replace
+the instance settings in the dialog.
+
 #### SET-1.2. Saving
 
 SET-1.2.1. For a connected repository with valid values, `RepositorySettingsChanged` with the
@@ -66,6 +75,9 @@ SET-1.2.3. Saving makes no decision by itself.
 SET-1.2.4. The repository name in the request is normalized like a submitted name (REPO-1.7.1).
 
 SET-1.2.5. A save from another site is refused like a connect request (REPO-5.1).
+
+SET-1.2.6. When two requests to save the same new settings for a connected repository overlap,
+both answer 200 and together write one `RepositorySettingsChanged`.
 
 #### SET-1.3. Invalid values
 
@@ -82,6 +94,9 @@ corrected.
 
 SET-1.3.5. For a repository that is not connected, no fact is written, and the block shows the
 error "This repository is not connected" (response 422).
+
+SET-1.3.6. Each invalid number has `aria-invalid="true"` and `aria-describedby` names both its
+hint and its own error, including when both numbers are invalid.
 
 ### SET-2. Following the settings
 

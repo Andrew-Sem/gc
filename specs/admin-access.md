@@ -94,6 +94,14 @@ redirects 303 to `/login`. It writes no fact.
 ACCESS-1.3.6. Once setup is done, the settings panel (INSTANCE-1.1.3) has a button `#sign-out`
 "Sign out" that posts to `/logout`.
 
+ACCESS-1.3.7. The sign-in page says "Use the login you created during setup." The required
+fields are labeled "User" and "Password" and have `autocomplete="username"` and
+`autocomplete="current-password"`. User has focus on first opening the page.
+
+ACCESS-1.3.8. After a rejected sign-in both fields have `aria-invalid="true"` and refer to
+`#form-error` in the alert with `aria-describedby`. Only the password has `autofocus` when a
+user is kept, otherwise only the user does.
+
 ### ACCESS-2. Secrets
 
 #### ACCESS-2.1. The credentials are never disclosed

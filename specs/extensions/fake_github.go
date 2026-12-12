@@ -1,9 +1,6 @@
 package extensions
 
 import (
-	"github.com/Andrew-Sem/gc/specs/contract"
-	"io"
-
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -13,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Andrew-Sem/gc/specs/contract"
 )
 
 const (
@@ -28,6 +28,7 @@ const (
 	// FakeGitHubSite is where the operator goes to create and install the app in a scenario.
 	FakeGitHubSite       = "https://github.example.test"
 	fakeGitHubToken      = "spec-github-token"
+	fakeChecksToken      = "spec-checks-token"
 	fakeAppID            = "4242"
 	fakeInstallationPath = "/app/installations/7/access_tokens"
 	fakeWebhookSecret    = "spec-webhook-secret"
@@ -256,7 +257,7 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		default:
 			fmt.Fprint(w, `[]`)
 		}
-	case r.Method == http.MethodGet && r.URL.Path == "/installation/repositories" && auth == "Bearer "+fakeGitHubToken:
+	case r.Method == http.MethodGet && r.URL.Path == "/installation/repositories" && (auth == "Bearer "+fakeGitHubToken || auth == "Bearer "+fakeChecksToken):
 		var repositories []string
 		for _, name := range seen {
 			repositories = append(repositories, fmt.Sprintf(`{"full_name":%q}`, name))
@@ -264,7 +265,7 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"total_count":%d,"repositories":[%s]}`, len(repositories), strings.Join(repositories, ","))
 	case strings.HasSuffix(r.URL.Path, "/installation") || strings.HasPrefix(r.URL.Path, "/app/"):
 		g.serveApp(w, r, fail, validAppToken(auth), sees || createsPR != 0 || g.hasPulls())
-	case auth != "Bearer "+fakeGitHubToken:
+	case auth != "Bearer "+fakeGitHubToken && auth != "Bearer "+fakeChecksToken:
 		fail(http.StatusUnauthorized, "Bad credentials")
 	case g.servePullsAPI(w, r, fail):
 	case r.Method == http.MethodPost && strings.HasSuffix(fullName, "/pulls") && createsPR != 0:
@@ -304,8 +305,16 @@ func (g *fakeGitHub) serveApp(w http.ResponseWriter, r *http.Request, fail func(
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/installation") && installed:
 		fmt.Fprint(w, `{"id":7}`)
 	case r.Method == http.MethodPost && r.URL.Path == fakeInstallationPath:
+		var request struct{ Permissions map[string]string }
+		if r.Body != nil {
+			json.NewDecoder(r.Body).Decode(&request)
+		}
+		token := fakeGitHubToken
+		if request.Permissions == nil || request.Permissions["checks"] == "read" {
+			token = fakeChecksToken
+		}
 		w.WriteHeader(http.StatusCreated)
-		fmt.Fprintf(w, `{"token":%q,"expires_at":%q}`, fakeGitHubToken, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+		fmt.Fprintf(w, `{"token":%q,"expires_at":%q}`, token, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
 	default:
 		fail(http.StatusNotFound, "Not Found")
 	}

@@ -37,8 +37,14 @@ tailwind:
 test: generate
     go test ./...
 
-spec: generate
-    go test -vet=off -count=1 -v ./specs/...
+# Reuse unchanged test binaries, never test results. Optional filter: just spec 'TestRunAgent/a_refused'
+spec pattern="": generate
+    @mkdir -p bin/spec
+    go test -o bin/spec/ -ldflags="-s -w" -vet=off -count=1 -v -run {{quote(pattern)}} ./specs/...
+
+# Serve disposable admin, setup and login fixtures over a simulated 3G link for browser QA
+browser-qa: generate
+    go test -tags browserqa -v -run '^TestBrowserQA$' ./specs/extensions -browser-qa
 
 lint: generate
     test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
