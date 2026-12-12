@@ -7,6 +7,7 @@ import sys
 
 results = {}
 reports = []
+failed_packages = set()
 with open(sys.argv[1], "a", encoding="utf-8") as log:
     for line in sys.stdin:
         event = json.loads(line)
@@ -17,9 +18,13 @@ with open(sys.argv[1], "a", encoding="utf-8") as log:
             reports.append(match[1])
         name = event.get("Test", "")
         action = event["Action"]
+        if action == "fail" and not name:
+            failed_packages.add(event["Package"])
         if "/" in name and action in ("run", "pass", "fail", "skip"):
             results[name] = action
 
+for package in sorted(failed_packages):
+    print(f"package failed: {package}")
 if not results:
     print("No scenarios ran; see build and test output in the log")
     sys.exit(1)
@@ -31,4 +36,4 @@ for name, action in sorted(results.items()):
         print(f"unfinished: {name}")
 for report in reports:
     print(report)
-sys.exit(int(counts["pass"] != len(results)))
+sys.exit(int(bool(failed_packages) or counts["pass"] != len(results)))
