@@ -2,8 +2,10 @@
 
 `gc` keeps a steady flow of small pull requests that pay down technical debt. Once an hour it
 may ask a coding agent (Codex) to fix one thing in a connected repository and opens the result as
-a PR. Every 6 hours it merges the PRs whose required checks passed, and records why the others
-wait. It never closes a PR: a stuck one waits for a person.
+a PR. Every 6 hours it refreshes open PRs. Automatic merging is off by default. If you enable it
+for a repository, the sweep merges eligible PRs and records why others wait. It never closes a
+PR: a stuck one waits for a person. See the [merge contract](specs/merge-pull-requests.md) for
+the eligibility rules.
 
 It is a single Go binary with an admin built on htmx, behind a sign-in page. Every fact
 goes into a SQLite journal.
