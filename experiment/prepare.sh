@@ -6,7 +6,8 @@
 # fresh git repository with one commit, and records protected-file hashes in
 # <run-dir>/protected.sha256.
 set -euo pipefail
-repo=$(git rev-parse --show-toplevel)
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(git -C "$here" rev-parse --show-toplevel)
 run=$1
 source=$(git -C "$repo" rev-parse "${2:-HEAD}")
 arm=${3:-C}
