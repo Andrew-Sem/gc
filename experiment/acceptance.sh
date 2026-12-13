@@ -3,7 +3,7 @@
 # Grade only the submitted implementation. Keep the original and the follow-up probes separate.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-repo=$(git rev-parse --show-toplevel)
+repo=$(git -C "$here" rev-parse --show-toplevel)
 run=$(cd "${1:?missing run directory}" && pwd)
 source=$(git -C "$repo" rev-parse --verify "$(cat "$run/source-commit")^{commit}")
 case ${2:-} in
