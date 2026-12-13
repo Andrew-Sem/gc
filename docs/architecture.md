@@ -92,6 +92,12 @@ Planned, not built yet:
 
 ## Flow
 
+Currently, HTTP handlers append facts to the in-memory journal. The hourly scheduler in
+`internal/web/serve.go` calls `domain.WakeUp`, then starts an agent run directly for each
+approved repository. Each run records its result in the journal; there is no task queue.
+
+Planned flow with a task queue:
+
 ```
 admin ──────────▶ HTTP ──▶ journal ◀── PR state ── HTTP ◀── webhooks ── GitHub
                               │                                           ▲
@@ -99,6 +105,10 @@ admin ──────────▶ HTTP ──▶ journal ◀── PR stat
 ```
 
 ## Invariants
+
+These are target design invariants, including requirements for the planned scheduler, sweep,
+and transactional task queue. They are not a list of guarantees already implemented by the
+current in-memory application.
 
 - The journal is append-only and the single source of truth; domain state is its fold.
 - Secrets live only in the environment: never in the journal, HTML, or logs.
@@ -122,5 +132,5 @@ Planned with the task queue, not true yet:
 | HTTP | `net/http` |
 | Templates | templ |
 | Interactivity | htmx, no frontend build |
-| Storage | SQLite |
+| Storage | In-memory journal; SQLite is planned |
 | Agent | Codex as a subprocess |
