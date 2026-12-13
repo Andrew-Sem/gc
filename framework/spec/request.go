@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -26,10 +27,11 @@ func Post(path string) Request {
 }
 
 func (r Request) WithForm(key, value string) Request {
+	r.form = maps.Clone(r.form)
 	if r.form == nil {
 		r.form = url.Values{}
 	}
-	r.form.Add(key, value)
+	r.form[key] = append(slices.Clone(r.form[key]), value)
 	return r
 }
 

@@ -57,6 +57,30 @@ func TestInMemoryRequestCarriesHeadersAndBody(t *testing.T) {
 	}
 }
 
+func TestWithFormKeepsRequestVariantsIndependent(t *testing.T) {
+	original := Post("/search").WithForm("tag", "one").WithForm("tag", "two")
+	first := original.WithForm("tag", "three")
+	second := original.WithForm("tag", "four").WithForm("sort", "name")
+
+	for _, tc := range []struct {
+		name    string
+		request Request
+		want    string
+	}{
+		{"original", original, "tag=one&tag=two"},
+		{"first variant", first, "tag=one&tag=two&tag=three"},
+		{"second variant", second, "sort=name&tag=one&tag=two&tag=four"},
+	} {
+		body, err := io.ReadAll(tc.request.httpRequest().Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(body) != tc.want {
+			t.Errorf("%s form = %q, want %q", tc.name, body, tc.want)
+		}
+	}
+}
+
 func TestWithHeaderLeavesOriginalUnchanged(t *testing.T) {
 	original := Post("/webhooks/github").WithHeader("X-GitHub-Event", "pull_request")
 	original.WithHeader("X-GitHub-Event", "push")
