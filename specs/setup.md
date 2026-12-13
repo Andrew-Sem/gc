@@ -274,6 +274,38 @@ and writes nothing.
 SETUP-3.3.3. A new app from GitHub (SETUP-3.2.1) replaces what is known about the installation:
 it is not installed until GitHub lists an installation of it.
 
+#### SETUP-3.4. Connecting an existing app
+
+SETUP-3.4.1. Alongside `#github-app`, the GitHub step and "Replace the app" have the form
+`#github-existing-app`, which sends `POST /setup/github/existing` with the fields `app_id`,
+`private_key` (`textarea`), and `webhook_secret` (`password`), and has a "Connect GitHub App"
+button. `private_key` and `webhook_secret` never reach a page.
+
+SETUP-3.4.2. A save with a numeric `app_id`, a valid PEM RSA `private_key`, and a non-empty
+`webhook_secret` (each with surrounding spaces trimmed) checks the app with GitHub (`GET /app`
+signed as the app, up to 10 seconds, without following redirects). When GitHub answers 200 with
+the app's `slug`, `gc` saves `app_id`, `slug`, `private_key`, and `webhook_secret` as the GitHub
+App, clears any earlier installation flag, writes `GitHubAppCreated` with the ID, the slug, and
+the time, and answers with a redirect (303) to `/setup` (where SETUP-3.3.2 discovers an existing
+installation at once).
+
+SETUP-3.4.3. A save whose `app_id` is not digits, whose `private_key` is not a valid PEM RSA
+private key, or whose `webhook_secret` is empty asks GitHub nothing, saves nothing, keeps `app_id`
+in the form (never `private_key` or `webhook_secret`), marks the rejected field invalid, and
+answers 422 with the setup page and the field's error ("Enter the numeric App ID from the GitHub
+App's settings", "Enter a valid RSA private key in PEM format", or "Enter the webhook secret
+configured on the GitHub App").
+
+SETUP-3.4.4. When GitHub answers 401 or 403 to `GET /app`, `gc` saves nothing, keeps `app_id`
+(never `private_key` or `webhook_secret`), and answers 422 with the setup page and the error
+"GitHub did not accept this App ID and private key. Check both and try again."
+
+SETUP-3.4.5. When GitHub answers anything else, leaves out `slug`, or cannot be reached within 10
+seconds, `gc` saves nothing, keeps `app_id` (never `private_key` or `webhook_secret`), and answers
+502 with the setup page and the error "Cannot reach GitHub to check the app. Try again."
+
+SETUP-3.4.6. A connect request sent from another site is refused like a connect request (REPO-5.1).
+
 ### SETUP-4. The OpenAI key
 
 #### SETUP-4.1. Saving it

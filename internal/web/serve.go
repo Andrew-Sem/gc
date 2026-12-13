@@ -206,7 +206,13 @@ func start(ctx context.Context, deps contract.Dependencies, runs *runGroup, appr
 		return
 	}
 	deps.Journal.Append(contract.AgentRunStarted{Run: number, Repository: approval.Repository, At: at})
-	task := contract.AgentTask{Repository: approval.Repository, OpenAIBaseURL: approval.OpenAIBaseURL, ReportInDescription: approval.ReportInDescription}
+	task := contract.AgentTask{
+		Repository:          approval.Repository,
+		OpenAIBaseURL:       approval.OpenAIBaseURL,
+		Model:               approval.Model,
+		Reasoning:           approval.Reasoning,
+		ReportInDescription: approval.ReportInDescription,
+	}
 	runs.Go(func() { runs.run(ctx, deps, number, task) })
 }
 

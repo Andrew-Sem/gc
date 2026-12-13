@@ -464,6 +464,40 @@ func TestRunAgent(t *testing.T) {
 			ExpectAgentArgsWithout("openai_base_url")
 	})
 
+	f.RunAgent("pass the chosen model to Codex", func(s *extensions.AgentRun) {
+		s.Covers("AGENT-2.1.14").
+			GivenTaskModel("gpt-6.3-astra").
+			GivenRepositoryWithCommits(1).
+			WhenAgentRuns().
+			Then("the agent is started with --model").
+			ExpectAgentArgs("--model", "gpt-6.3-astra")
+	})
+
+	f.RunAgent("use gpt-6.2-sol when no model is chosen", func(s *extensions.AgentRun) {
+		s.Covers("AGENT-2.1.14").
+			GivenRepositoryWithCommits(1).
+			WhenAgentRuns().
+			Then("the agent is started with the default model").
+			ExpectAgentArgs("--model", "gpt-6.2-sol")
+	})
+
+	f.RunAgent("pass the chosen reasoning effort to Codex", func(s *extensions.AgentRun) {
+		s.Covers("AGENT-2.1.15").
+			GivenTaskReasoning("high").
+			GivenRepositoryWithCommits(1).
+			WhenAgentRuns().
+			Then("the agent is told model_reasoning_effort").
+			ExpectAgentArgs("-c", `model_reasoning_effort="high"`)
+	})
+
+	f.RunAgent("omit the reasoning effort when none is chosen", func(s *extensions.AgentRun) {
+		s.Covers("AGENT-2.1.15").
+			GivenRepositoryWithCommits(1).
+			WhenAgentRuns().
+			Then("the agent is told nothing about reasoning effort").
+			ExpectAgentArgsWithout("model_reasoning_effort")
+	})
+
 	f.RunAgent("the agent does not wait for input", func(s *extensions.AgentRun) {
 		s.Covers("AGENT-2.1.4").
 			GivenRepositoryWithCommits(1).

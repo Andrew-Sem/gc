@@ -30,7 +30,8 @@ func TestBrowserQA(t *testing.T) {
 	for _, mode := range []string{"admin", "setup", "login"} {
 		j := &journal.Journal[contract.Fact]{}
 		s := newScenario(&spec.Scenario[contract.Fact]{})
-		s.GivenGitHubSees("acme/cli", "acme/website", "acme/api", "octagon/design-system").GivenGitHubListsInstallation()
+		s.GivenGitHubSees("acme/cli", "acme/website", "acme/api", "octagon/design-system").GivenGitHubListsInstallation().
+			GivenOpenAIListsModels("gpt-6.3-astra", "gpt-6.2-sol", "o3")
 		if mode == "setup" {
 			s.GivenFirstStart()
 		}

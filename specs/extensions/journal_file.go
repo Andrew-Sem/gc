@@ -233,7 +233,7 @@ func EveryKindOfFact() []contract.Fact {
 	return []contract.Fact{
 		contract.RepositoryConnected{FullName: "acme/api"},
 		contract.RepositorySettingsChanged{Repository: "acme/api", Pace: 1, Limit: 12, Merge: true, ReportInDescription: true, At: at},
-		contract.SettingsChanged{OpenAIBaseURL: "http://127.0.0.1:8317/v1", At: at},
+		contract.SettingsChanged{OpenAIBaseURL: "http://127.0.0.1:8317/v1", Model: "gpt-6.3-astra", Reasoning: "high", At: at},
 		contract.LoginSaved{At: at},
 		contract.GitHubAppCreated{AppID: "9001", Slug: "gc-for-acme", At: at},
 		contract.GitHubAppInstalled{At: at},
@@ -243,7 +243,7 @@ func EveryKindOfFact() []contract.Fact {
 		contract.MergeApproved{Repository: "acme/api", Number: 7, HeadSHA: "abc123"},
 		contract.MergeDeclined{Repository: "acme/api", Number: 7, Reason: "draft"},
 		contract.MergeFailed{Repository: "acme/api", Number: 7, Reason: "GitHub answered 405"},
-		contract.AdmissionApproved{Repository: "acme/api", OpenAIBaseURL: "http://127.0.0.1:8317/v1", ReportInDescription: true},
+		contract.AdmissionApproved{Repository: "acme/api", OpenAIBaseURL: "http://127.0.0.1:8317/v1", Model: "gpt-6.3-astra", Reasoning: "high", ReportInDescription: true},
 		contract.AdmissionDeclined{Repository: "acme/api", Open: 12, Limit: 12, Running: 3},
 		contract.AgentRunStarted{Run: 1, Repository: "acme/api", At: at},
 		contract.PrCreated{Repository: "acme/api", Number: 7},

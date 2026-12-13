@@ -42,7 +42,8 @@ manual requests only.
 2. Otherwise, count this repository's open PRs in the journal. If the count is at or above the
    limit, write `AdmissionDeclined` with the count and limit.
 3. Otherwise, write `AdmissionApproved` and start one run. The approval captures the OpenAI Base
-   URL and where to put the report. Changes during the run apply only to later decisions.
+   URL, model, reasoning effort, and where to put the report. Changes during the run apply only to
+   later decisions.
 
 **Approval does not reserve a slot.** We count PRs with `PrCreated` in the journal unless their
 latest `PrStateChanged` says they are closed. Admission does not ask GitHub for this count.
@@ -115,7 +116,7 @@ Settings live on two levels:
 
 | Level | What is configured |
 |---|---|
-| Instance | optional OpenAI Base URL |
+| Instance | optional OpenAI Base URL, model, reasoning effort |
 | Repository | how often we open PRs, maximum open, whether we merge, where to put the report |
 
 A settings change does not start a run or close a PR. Lower the limit from 12 to 5 while 9 are
@@ -171,7 +172,7 @@ replace GitHub's merge state in the merge decision.
 | `AgentRunFinished` | A run ended. Carries the run number, repository, end time, outcome, token usage, and the PR number, explanation, or failure reason as applicable. |
 | `RunRequested` | The operator pressed "Run now" for a repository; its decision is made at once instead of at the wake-up. |
 | `SweepRequested` | The operator pressed "Sweep now" for a repository; its sweep runs at once instead of at the 6-hour tick. |
-| `AdmissionApproved` | A run was approved with the OpenAI Base URL and report placement in effect at the decision. |
+| `AdmissionApproved` | A run was approved with the OpenAI Base URL, model, reasoning effort, and report placement in effect at the decision. |
 | `MergeApproved` | The gate approved a specific head SHA. This is a decision, not an accomplished merge. |
 
 A successful merge is not written as a separate fact: it will arrive as an observation. A human
@@ -192,7 +193,7 @@ from a close without merging, whoever did it.
 |---|---|
 | `RepositoryConnected` | The operator added `owner/name` in the admin, and the token access check passed. |
 | `RepositoryDisconnected` | The operator removed a repository. No new ticks run for it; past facts remain. |
-| `SettingsChanged` | The optional OpenAI Base URL was saved. |
+| `SettingsChanged` | The optional OpenAI Base URL, model, and reasoning effort were saved. |
 | `LoginSaved` | The operator saved the admin login during setup. Carries nothing of the login. |
 | `GitHubAppCreated` | `gc` created its GitHub App through the manifest flow. Carries the app's ID and slug, never its key or webhook secret. |
 | `GitHubAppInstalled` | GitHub listed an installation of the saved app. |

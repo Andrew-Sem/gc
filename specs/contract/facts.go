@@ -96,11 +96,15 @@ type RunRequested struct {
 type AdmissionApproved struct {
 	Repository          string
 	OpenAIBaseURL       string
+	Model               string
+	Reasoning           string
 	ReportInDescription bool
 }
 
 type SettingsChanged struct {
 	OpenAIBaseURL string
+	Model         string
+	Reasoning     string
 	At            time.Time
 }
 

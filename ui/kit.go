@@ -40,14 +40,14 @@ const (
 
 	// Input fills its row; NumberInput sits inside a sentence like "Every [1] hours".
 	Input       = inputBase + " w-full"
+	Select      = inputBase + " w-full cursor-pointer appearance-none pr-9 [&>option]:bg-card [&>option]:text-foreground"
+	Textarea    = "min-h-28 w-full min-w-0 resize-y rounded-md border border-input bg-transparent px-3 py-2 font-mono text-base shadow-xs transition-[color,box-shadow] outline-none placeholder:font-sans placeholder:text-base placeholder:text-muted-foreground md:text-xs md:placeholder:text-sm dark:bg-background/50 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20"
 	NumberInput = inputBase + " w-16 text-center"
-
-	Checkbox = "size-4 shrink-0 cursor-pointer rounded-[4px] accent-primary"
 
 	// Switch is a checkbox drawn as an on/off switch, for a setting row.
 	Switch = "relative h-[18px] w-8 shrink-0 cursor-pointer appearance-none rounded-full bg-input transition-colors outline-none " +
 		"checked:bg-primary focus-visible:ring-[3px] focus-visible:ring-ring/50 " +
-		"before:absolute before:top-0.5 before:left-0.5 before:size-3.5 before:rounded-full before:bg-background before:shadow-sm before:transition-transform checked:before:translate-x-3.5"
+		"before:absolute before:top-0.5 before:left-0.5 before:size-3.5 before:rounded-full before:bg-white dark:before:bg-background before:shadow-sm before:transition-transform checked:before:translate-x-3.5"
 
 	Label = "flex items-center gap-2 text-sm leading-none font-medium select-none"
 
@@ -56,7 +56,7 @@ const (
 	Table     = "w-full caption-bottom text-sm"
 	TableHead = "h-11 px-4 bg-muted/60 text-left align-middle font-medium whitespace-nowrap text-muted-foreground"
 	TableRow  = "border-b transition-colors last:border-0 hover:bg-muted/50"
-	TableCell = "px-4 py-3.5 align-middle"
+	TableCell = "lg:px-4 lg:py-3.5 align-middle"
 )
 
 type BadgeVariant string

@@ -1,6 +1,7 @@
 package extensions
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -22,13 +23,15 @@ type fakeOpenAI struct {
 	mu          sync.Mutex
 	unreachable bool
 	answer      int
+	models      []string
+	rawBody     string
 	asked       []string
 }
 
 func (o *fakeOpenAI) RoundTrip(req *http.Request) (*http.Response, error) {
 	o.mu.Lock()
 	o.asked = append(o.asked, req.Method+" "+req.URL.String())
-	unreachable, answer := o.unreachable, o.answer
+	unreachable, answer, models, rawBody := o.unreachable, o.answer, slices.Clone(o.models), o.rawBody
 	o.mu.Unlock()
 	if unreachable {
 		return nil, errors.New("connection refused")
@@ -48,7 +51,38 @@ func (o *fakeOpenAI) RoundTrip(req *http.Request) (*http.Response, error) {
 	case req.Header.Get("Authorization") == "Bearer "+RevokedOpenAIKey || !strings.HasPrefix(req.Header.Get("Authorization"), "Bearer "):
 		status = http.StatusUnauthorized
 	}
-	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(`{"data":[]}`)), Header: header, Request: req}, nil
+	body := `{"data":[]}`
+	if rawBody != "" {
+		body = rawBody
+	} else if len(models) > 0 {
+		type entry struct {
+			ID string `json:"id"`
+		}
+		payload := struct {
+			Data []entry `json:"data"`
+		}{Data: make([]entry, len(models))}
+		for i, id := range models {
+			payload.Data[i] = entry{ID: id}
+		}
+		if encoded, err := json.Marshal(payload); err == nil {
+			body = string(encoded)
+		}
+	}
+	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: header, Request: req}, nil
+}
+
+func (s *Scenario) GivenOpenAIListsModels(ids ...string) *Scenario {
+	s.openAI.mu.Lock()
+	s.openAI.models = append([]string(nil), ids...)
+	s.openAI.mu.Unlock()
+	return s
+}
+
+func (s *Scenario) GivenOpenAIReturnsBody(body string) *Scenario {
+	s.openAI.mu.Lock()
+	s.openAI.rawBody = body
+	s.openAI.mu.Unlock()
+	return s
 }
 
 func (s *Scenario) GivenOpenAIUnreachable() *Scenario {

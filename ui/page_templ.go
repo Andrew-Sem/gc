@@ -211,7 +211,7 @@ func settingsDialog(login string) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 17, "</button></ui-dialog-trigger> <ui-dialog-backdrop hidden class=\"fixed inset-0 bg-black/60 transition-opacity duration-150 data-[ending-style]:opacity-0 data-[starting-style]:opacity-0\"></ui-dialog-backdrop> <ui-dialog-content hidden initial-focus=\"content\" class=\"fixed inset-0 outline-none m-auto flex h-fit max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-2xl flex-col overflow-hidden rounded-2xl border bg-card text-card-foreground shadow-xl transition-[opacity,scale] duration-150 data-[ending-style]:scale-[0.98] data-[ending-style]:opacity-0 data-[starting-style]:scale-[0.98] data-[starting-style]:opacity-0\"><div class=\"flex items-center justify-between gap-4 border-b px-5 py-3 sm:px-7 sm:py-4\"><ui-dialog-title class=\"text-xl font-semibold tracking-tight\">Settings</ui-dialog-title> <ui-dialog-close>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 17, "</button></ui-dialog-trigger> <ui-dialog-backdrop hidden class=\"fixed inset-0 z-50 bg-black/60 transition-opacity duration-150 data-[ending-style]:opacity-0 data-[starting-style]:opacity-0\"></ui-dialog-backdrop> <ui-dialog-content hidden initial-focus=\"content\" class=\"fixed inset-0 z-50 outline-none m-auto flex h-fit max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-2xl flex-col overflow-hidden rounded-2xl border bg-card text-card-foreground shadow-xl transition-[opacity,scale] duration-150 data-[ending-style]:scale-[0.98] data-[ending-style]:opacity-0 data-[starting-style]:scale-[0.98] data-[starting-style]:opacity-0\"><div class=\"flex items-center justify-between gap-4 border-b px-5 py-3 sm:px-7 sm:py-4\"><ui-dialog-title class=\"text-xl font-semibold tracking-tight\">Settings</ui-dialog-title> <ui-dialog-close>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -220,7 +220,7 @@ func settingsDialog(login string) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 18, "<button aria-label=\"Close\" class=\"")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 18, "<button type=\"button\" aria-label=\"Close\" class=\"")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

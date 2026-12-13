@@ -44,19 +44,19 @@ templ runsPanel(runs []domain.Run, now time.Time) {
 					</thead>
 					<tbody>
 						for _, run := range runs {
-							<tr data-run={ strconv.Itoa(run.Number) } class={ ui.TableRow + " relative cursor-pointer" }>
-								<td data-cell="repository" data-label="Repository" class={ ui.TableCell + " wrap-anywhere" }>
+							<tr data-run={ strconv.Itoa(run.Number) } class={ ui.TableRow + " relative cursor-pointer [transform:translate(0)]" }>
+								<td data-cell="repository" data-label="Repository" class={ ui.TableCell + " wrap-anywhere lg:max-w-xs" }>
 									<a
 										id={ fmt.Sprintf("run-link-%d", run.Number) }
 										href={ templ.SafeURL(runPagePath(run.Number)) }
 										aria-label={ fmt.Sprintf("%s, run #%d", run.Repository, run.Number) }
-										class={ ui.Link + " after:absolute after:inset-0 focus-visible:after:inset-ring-2 focus-visible:after:inset-ring-foreground" }
+										class={ ui.Link + " outline-none after:absolute after:inset-0 focus-visible:after:inset-ring-2 focus-visible:after:inset-ring-ring" }
 									>{ run.Repository }</a>
 								</td>
-								<td data-cell="started" data-label="Started" class={ ui.TableCell + " tabular-nums text-muted-foreground" }>
+								<td data-cell="started" data-label="Started" class={ ui.TableCell + " tabular-nums text-muted-foreground lg:whitespace-nowrap" }>
 									@runTime(run.Started)
 								</td>
-								<td data-cell="duration" data-label="Duration" class={ ui.TableCell + " tabular-nums" }>{ runDuration(run, now) }</td>
+								<td data-cell="duration" data-label="Duration" class={ ui.TableCell + " tabular-nums lg:whitespace-nowrap" }>{ runDuration(run, now) }</td>
 								<td data-cell="tokens" data-label="Tokens" class={ ui.TableCell + " tabular-nums text-muted-foreground" }>{ tokensText(run.Tokens) }</td>
 								<td data-cell="status" data-label="Status" class={ ui.TableCell }>
 									@runRowStatus(run)
@@ -81,13 +81,16 @@ templ runRowStatus(run domain.Run) {
 				id={ fmt.Sprintf("run-explanation-%d", run.Number) }
 				data-explanation
 				hx-preserve="true"
-				class="relative z-10 mt-1 cursor-auto [&>pre]:mt-2 [&>pre]:max-h-96 [&>pre]:max-w-80 [&>pre]:overflow-auto [&>pre]:rounded-md [&>pre]:bg-muted [&>pre]:p-3 [&>pre]:text-xs [&>pre]:wrap-anywhere [&>pre]:whitespace-pre-wrap"
+				class="group relative z-10 mt-1 cursor-auto [&>pre]:mt-2 [&>pre]:max-h-96 [&>pre]:max-w-80 [&>pre]:overflow-auto [&>pre]:rounded-md [&>pre]:bg-muted [&>pre]:p-3 [&>pre]:text-xs [&>pre]:wrap-anywhere [&>pre]:whitespace-pre-wrap"
 			>
 				<summary
 					id={ fmt.Sprintf("run-why-%d", run.Number) }
 					aria-label={ fmt.Sprintf("Why run #%d opened no PR", run.Number) }
-					class="w-fit cursor-pointer rounded-sm py-1 text-sm font-medium underline underline-offset-4"
-				>why</summary>
+					class="inline-flex w-fit cursor-pointer list-none items-center gap-1 rounded-sm py-1 text-sm font-medium underline underline-offset-4 [&::-webkit-details-marker]:hidden"
+				>
+					why
+					@ui.Icon(ui.IconChevronDown, "size-3.5 text-muted-foreground transition-transform group-open:rotate-180")
+				</summary>
 				<pre>{ run.Explanation }</pre>
 			</details>
 		</div>

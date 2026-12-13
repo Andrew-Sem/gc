@@ -109,6 +109,8 @@ type AgentRun struct {
 	explanation         string
 	tokens              contract.TokenUsage
 	baseURL             string
+	model               string
+	reasoning           string
 	reportInDescription bool
 	err                 error
 }
@@ -199,6 +201,16 @@ func (a *AgentRun) GivenEnv(name, value string) *AgentRun {
 
 func (a *AgentRun) GivenTaskBaseURL(url string) *AgentRun {
 	a.baseURL = url
+	return a
+}
+
+func (a *AgentRun) GivenTaskModel(model string) *AgentRun {
+	a.model = model
+	return a
+}
+
+func (a *AgentRun) GivenTaskReasoning(reasoning string) *AgentRun {
+	a.reasoning = reasoning
 	return a
 }
 
@@ -1046,7 +1058,7 @@ func (a *AgentRun) work(codex agent.Codex) []spec.Problem {
 			}
 		}()
 		var result contract.AgentResult
-		result, a.err = codex.Work(ctx, contract.AgentTask{Repository: agentRepository, OpenAIBaseURL: a.baseURL, ReportInDescription: a.reportInDescription})
+		result, a.err = codex.Work(ctx, contract.AgentTask{Repository: agentRepository, OpenAIBaseURL: a.baseURL, Model: a.model, Reasoning: a.reasoning, ReportInDescription: a.reportInDescription})
 		a.change, a.explanation, a.tokens = result.Change, result.Explanation, result.Tokens
 	}()
 	if a.stopped && a.cloneStalls {

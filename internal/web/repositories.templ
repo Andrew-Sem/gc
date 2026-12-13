@@ -30,26 +30,29 @@ templ repositoriesPanel(repositories []repositoryRow, state panelState) {
 						<label for="repo" class="text-sm font-medium">Repository</label>
 						<span id="repo-hint" class="text-sm text-muted-foreground">Choose a suggestion or enter owner/name.</span>
 					</div>
-					<ui-input name="repo" default-value={ state.input } required>
-						<input
-							id="repo"
-							value={ state.input }
-							name="repo"
-							placeholder="owner/name"
-							required
-							autocomplete="off"
-							autocapitalize="none"
-							spellcheck="false"
-							list="repository-options"
-							if nameError != "" {
-								aria-invalid="true"
-								aria-describedby="repo-hint repo-error"
-							} else {
-								aria-describedby="repo-hint"
-							}
-							class={ ui.Input }
-						/>
-					</ui-input>
+					<div class="relative w-full">
+						<ui-input name="repo" default-value={ state.input } required class="contents">
+							<input
+								id="repo"
+								value={ state.input }
+								name="repo"
+								placeholder="owner/name"
+								required
+								autocomplete="off"
+								autocapitalize="none"
+								spellcheck="false"
+								list="repository-options"
+								if nameError != "" {
+									aria-invalid="true"
+									aria-describedby="repo-hint repo-error"
+								} else {
+									aria-describedby="repo-hint"
+								}
+								class={ ui.Input + " pr-9" }
+							/>
+						</ui-input>
+						@ui.Icon(ui.IconChevronDown, "pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-muted-foreground")
+					</div>
 				</div>
 				<datalist id="repository-options" hx-get="/repositories/options" hx-trigger="load" hx-target="this" hx-swap="outerHTML"></datalist>
 				<ui-button type="submit" class="contents">
@@ -140,15 +143,15 @@ templ repositoryList(repositories []repositoryRow) {
 				</div>
 				{ " " }
 				<div class="grid shrink-0 gap-2 @min-[17rem]:grid-cols-2 @lg:flex @lg:items-center @max-lg:*:min-h-10">
-					<button hx-post={ runPath(row.Name) } aria-label={ "Run now for " + row.Name } class={ ui.Button(ui.Primary, ui.Small) }>
+					<button type="button" hx-post={ runPath(row.Name) } aria-label={ "Run now for " + row.Name } class={ ui.Button(ui.Primary, ui.Small) }>
 						@ui.Icon(ui.IconPlay, "")
 						Run now
 					</button>
-					<button hx-post={ sweepPath(row.Name) } aria-label={ "Sweep now for " + row.Name } class={ ui.Button(ui.Outline, ui.Small) }>
+					<button type="button" hx-post={ sweepPath(row.Name) } aria-label={ "Sweep now for " + row.Name } class={ ui.Button(ui.Outline, ui.Small) }>
 						@ui.Icon(ui.IconSweep, "")
 						Sweep now
 					</button>
-					<button hx-post={ disconnectPath(row.Name) } aria-label={ "Disconnect " + row.Name } class={ ui.Button(ui.Destructive, ui.Small) }>
+					<button type="button" hx-post={ disconnectPath(row.Name) } aria-label={ "Disconnect " + row.Name } class={ ui.Button(ui.Destructive, ui.Small) }>
 						@ui.Icon(ui.IconDisconnect, "")
 						Disconnect
 					</button>

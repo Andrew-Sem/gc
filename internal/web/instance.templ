@@ -40,9 +40,9 @@ templ instancePanel(form instanceForm) {
 				<div class="flex flex-col divide-y">
 					<div>
 						@ui.SettingRow("API key", form.keyHint(), "settings-openai-key") {
-							<ui-input name="openai_api_key" type="password" class="contents" data-agent-secret>
-								<input { settingAttributes("settings-openai-key", form.keyProblem)... } name="openai_api_key" type="password" autocomplete="off" placeholder="Saved. Enter a new key to replace it." class={ ui.Input + " sm:w-72" }/>
-							</ui-input>
+							<ui-password-input name="openai_api_key" class="contents" data-agent-secret>
+								<input { settingAttributes("settings-openai-key", form.keyProblem)... } name="openai_api_key" type="password" autocomplete="off" placeholder="Saved. Enter a new key to replace it." class={ ui.Input + " placeholder:text-[13px] sm:w-72 sm:placeholder:text-sm" }/>
+							</ui-password-input>
 						}
 						@settingError("settings-openai-key", form.keyProblem)
 					</div>
@@ -54,7 +54,32 @@ templ instancePanel(form instanceForm) {
 						}
 						@settingError("settings-openai-base-url", form.baseURLProblem)
 					</div>
+					<div>
+						@ui.SettingRow("Model", "Choose a suggestion or enter a model ID, or leave blank to use gpt-6.2-sol.", "settings-model") {
+							<div class="relative w-full sm:w-72">
+								<ui-input name="model" default-value={ form.model } class="contents">
+									<input { settingAttributes("settings-model", form.modelProblem)... } name="model" value={ form.model } placeholder="gpt-6.2-sol" list="model-options" autocapitalize="none" spellcheck="false" autocomplete="off" class={ ui.Input + " pr-9" }/>
+								</ui-input>
+								@ui.Icon(ui.IconChevronDown, "pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-muted-foreground")
+							</div>
+						}
+						@settingError("settings-model", form.modelProblem)
+					</div>
+					<div>
+						@ui.SettingRow("Reasoning effort", "How hard the model reasons, or Default to let Codex choose.", "settings-reasoning") {
+							<div class="relative w-full sm:w-72">
+								<select { settingAttributes("settings-reasoning", form.reasoningProblem)... } name="reasoning" class={ ui.Select }>
+									for _, opt := range reasoningOptions {
+										<option value={ opt.value } selected?={ opt.value == form.reasoning }>{ opt.label }</option>
+									}
+								</select>
+								@ui.Icon(ui.IconChevronDown, "pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-muted-foreground")
+							</div>
+						}
+						@settingError("settings-reasoning", form.reasoningProblem)
+					</div>
 				</div>
+				<datalist id="model-options" hx-get="/settings/models" hx-trigger="load" hx-target="this" hx-swap="outerHTML"></datalist>
 				@settingsSave("save-openai-settings", form.problem, form.saved)
 			</form>
 		}
@@ -67,4 +92,12 @@ templ instancePanel(form instanceForm) {
 			</ui-button>
 		</form>
 	</section>
+}
+
+templ modelOptions(models []string) {
+	<datalist id="model-options">
+		for _, id := range models {
+			<option value={ id }></option>
+		}
+	</datalist>
 }

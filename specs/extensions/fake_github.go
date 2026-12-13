@@ -74,6 +74,7 @@ type fakeGitHub struct {
 	manifests       []string
 	manifestStatus  int
 	manifestPartial bool
+	appWithoutSlug  bool
 }
 
 var fakeAppKey = sync.OnceValue(func() *rsa.PrivateKey {
@@ -248,6 +249,18 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusNotFound, "Not Found")
 	case rejectsToken:
 		fail(http.StatusUnauthorized, "Bad credentials")
+	case r.Method == http.MethodGet && r.URL.Path == "/app":
+		g.mu.Lock()
+		withoutSlug := g.appWithoutSlug
+		g.mu.Unlock()
+		switch {
+		case !validAppToken(auth):
+			fail(http.StatusUnauthorized, "A JSON web token could not be decoded")
+		case withoutSlug:
+			fmt.Fprintf(w, `{"id":%s}`, fakeAppID)
+		default:
+			fmt.Fprintf(w, `{"id":%s,"slug":%q}`, fakeAppID, fakeAppSlug)
+		}
 	case r.Method == http.MethodGet && r.URL.Path == "/app/installations":
 		switch {
 		case !validAppToken(auth):

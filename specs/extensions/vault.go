@@ -1,11 +1,14 @@
 package extensions
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/Andrew-Sem/gc/framework/spec"
@@ -176,6 +179,43 @@ func (s *Scenario) GitHubAskedForApps(codes ...string) func() spec.Problem {
 
 func (s *Scenario) GivenGitHubRefusesApp(status int) *Scenario {
 	s.github.given(func(g *fakeGitHub) { g.manifestStatus = status })
+	return s
+}
+
+const (
+	ExistingAppID   = fakeAppID
+	ExistingAppSlug = fakeAppSlug
+)
+
+var otherAppKeyPEM = sync.OnceValue(func() string {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		panic(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+})
+
+func ExistingAppKeyPEM() string {
+	return strings.TrimSpace(fakeAppKeyPEM())
+}
+
+func OtherAppKeyPEM() string {
+	return otherAppKeyPEM()
+}
+
+func (s *Scenario) ExistingAppSaved(id, slug, key, webhook string) func() spec.Problem {
+	return func() spec.Problem {
+		saved := s.vault.snapshot()
+		if saved[contract.SecretAppID] != id || saved[contract.SecretAppSlug] != slug ||
+			saved[contract.SecretAppKey] != key || saved[contract.SecretWebhook] != webhook {
+			return setupProblem(fmt.Sprintf("expected the existing app %s %q saved, got %q %q", id, slug, saved[contract.SecretAppID], saved[contract.SecretAppSlug]))
+		}
+		return nil
+	}
+}
+
+func (s *Scenario) GivenGitHubOmitsAppSlug() *Scenario {
+	s.github.given(func(g *fakeGitHub) { g.appWithoutSlug = true })
 	return s
 }
 

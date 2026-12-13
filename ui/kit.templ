@@ -28,7 +28,7 @@ templ TableCard() {
 templ Alert() {
 	<div role="alert" class="flex items-start gap-3 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive [&_a]:font-medium [&_a]:underline [&_a]:underline-offset-4">
 		@Icon(IconAlert, "mt-0.5 size-4")
-		<p>
+		<p class="min-w-0 wrap-anywhere">
 			{ children... }
 		</p>
 	</div>
@@ -38,7 +38,7 @@ templ Alert() {
 templ Status() {
 	<div role="status" class="flex items-start gap-3 rounded-lg border bg-muted/50 px-4 py-3 text-sm [&_a]:font-medium [&_a]:underline [&_a]:underline-offset-4">
 		@Icon(IconInfo, "mt-0.5 size-4 text-muted-foreground")
-		<p>
+		<p class="min-w-0 wrap-anywhere">
 			{ children... }
 		</p>
 	</div>
@@ -48,7 +48,7 @@ templ Status() {
 templ Success() {
 	<div role="status" class="flex items-start gap-3 rounded-lg border border-success/30 bg-success/10 px-4 py-3 text-sm [&_a]:font-medium [&_a]:underline [&_a]:underline-offset-4">
 		@Icon(IconCircleCheck, "mt-0.5 size-4 text-success")
-		<p>
+		<p class="min-w-0 wrap-anywhere">
 			{ children... }
 		</p>
 	</div>

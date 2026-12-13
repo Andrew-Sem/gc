@@ -22,7 +22,7 @@ templ signInView(form signInForm) {
 
 templ loginFields(user string, creating, rejected bool) {
 	@field("user", "User") {
-		<ui-input>
+		<ui-input name="user" default-value={ user } required class="contents">
 			<input
 				id="user"
 				name="user"
@@ -39,7 +39,7 @@ templ loginFields(user string, creating, rejected bool) {
 		</ui-input>
 	}
 	@field("password", "Password") {
-		<ui-password-input name="password" required>
+		<ui-password-input name="password" required class="contents" data-agent-secret>
 			<input
 				id="password"
 				name="password"
@@ -67,7 +67,7 @@ templ loginFields(user string, creating, rejected bool) {
 templ refusalView(signIn string) {
 	@ui.Page("Sign in", "") {
 		@ui.Heading("Sign in", "")
-		<div class="flex flex-col gap-4 rounded-xl border bg-card p-6 text-card-foreground shadow-xs">
+		<div class="flex flex-col gap-4 rounded-xl border bg-card p-4 text-card-foreground shadow-xs sm:p-6">
 			<p class="text-sm text-muted-foreground">Your session has ended. Sign in to continue.</p>
 			@setupActions("", "") {
 				<a id="sign-in" href={ templ.SafeURL(signIn) } class={ ui.Button(ui.Primary, ui.Regular) }>Sign in</a>

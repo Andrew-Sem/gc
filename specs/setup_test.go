@@ -42,9 +42,9 @@ func TestSetup(t *testing.T) {
 	expectFieldError := func(s *extensions.Scenario, name, hint string) {
 		description := strings.TrimSpace("form-error " + hint)
 		s.ExpectElement(setupAlert+` #form-error`).
-			ExpectElement(`input[name="`+name+`"][autofocus][aria-invalid="true"][aria-describedby="`+description+`"]`).
-			ExpectElementCount(`input[aria-invalid="true"]`, 1).
-			ExpectElementCount(`input[autofocus]`, 1)
+			ExpectElement(`input[name="`+name+`"][autofocus][aria-invalid="true"][aria-describedby="`+description+`"], textarea[name="`+name+`"][autofocus][aria-invalid="true"][aria-describedby="`+description+`"]`).
+			ExpectElementCount(`input[aria-invalid="true"], textarea[aria-invalid="true"]`, 1).
+			ExpectElementCount(`input[autofocus], textarea[autofocus]`, 1)
 		if hint != "" {
 			s.ExpectElement("#" + hint)
 		}
@@ -741,7 +741,7 @@ func TestSetup(t *testing.T) {
 
 	f.Run("the GitHub step with an app saved", func(s *extensions.Scenario) {
 		s.GivenNoOpenAIKey().
-			Covers("SETUP-3.2.4").
+			Covers("SETUP-3.2.4", "SETUP-3.4.1").
 			When(spec.Get("/setup?step=github")).
 			Then("it shows the app and where to change its repositories, and still lets the operator replace it").
 			ExpectStatus(http.StatusOK).
@@ -750,7 +750,128 @@ func TestSetup(t *testing.T) {
 			ExpectText(`#app-installed .font-mono`, "gc-spec").
 			ExpectText(`[data-step="github"] #app-installed a[href="`+extensions.FakeGitHubSite+`/apps/gc-spec/installations/new"]`, "Repositories").
 			ExpectText(`[data-step="github"] details summary`, "Replace the app").
-			ExpectElement(`[data-step="github"] details ` + appForm)
+			ExpectElement(`[data-step="github"] details ` + appForm).
+			ExpectElement(`[data-step="github"] details form#github-existing-app[method="post"][action="/setup/github/existing"]`)
+	})
+
+	// SETUP-3.4. Connecting an existing app
+
+	existingAppForm := `form#github-existing-app[method="post"][action="/setup/github/existing"]`
+	connectExisting := func(id, key, webhook string) spec.Request {
+		return spec.Post("/setup/github/existing").
+			WithForm("app_id", id).
+			WithForm("private_key", key).
+			WithForm("webhook_secret", webhook)
+	}
+
+	f.Run("the GitHub step also offers connecting an existing app", func(s *extensions.Scenario) {
+		s.GivenNoGitHubApp().
+			Covers("SETUP-3.4.1").
+			When(spec.Get("/setup")).
+			Then("the existing-app form has App ID, private key, webhook secret, and a connect button").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts().
+			ExpectElement(existingAppForm+` input#app-id[name="app_id"]`).
+			ExpectElement(existingAppForm+` textarea#private-key[name="private_key"]`).
+			ExpectElement(existingAppForm+` input#webhook-secret[name="webhook_secret"][type="password"]:not([value])`).
+			ExpectText(existingAppForm+` ui-button button[type="submit"]`, "Connect GitHub App").
+			ExpectBodyWithout("BEGIN RSA PRIVATE KEY").
+			ExpectBodyWithout("spec-webhook-secret")
+	})
+
+	f.Run("connect an existing GitHub App", func(s *extensions.Scenario) {
+		s.GivenNoGitHubApp().
+			Covers("SETUP-3.4.2").
+			When(connectExisting(" "+extensions.ExistingAppID+" ", " "+extensions.ExistingAppKeyPEM()+" ", " my-webhook-secret ")).
+			Then("GitHub confirms the app, its credentials are saved without marking installed yet, and setup goes on").
+			ExpectStatus(http.StatusSeeOther).
+			ExpectHeader("Location", "/setup").
+			ExpectFacts(contract.GitHubAppCreated{AppID: extensions.ExistingAppID, Slug: extensions.ExistingAppSlug, At: at}).
+			Expect(s.ExistingAppSaved(extensions.ExistingAppID, extensions.ExistingAppSlug, extensions.ExistingAppKeyPEM(), "my-webhook-secret")).
+			Expect(s.AppInstalledSaved(false))
+	})
+
+	f.Run("replacing an installed app with an existing app clears its installation flag until checked", func(s *extensions.Scenario) {
+		s.Covers("SETUP-3.4.2").
+			When(connectExisting(extensions.ExistingAppID, extensions.ExistingAppKeyPEM(), "rotated-secret")).
+			Then("the replacement saves the new credentials and sends the operator through /setup to verify installation").
+			ExpectStatus(http.StatusSeeOther).
+			ExpectHeader("Location", "/setup").
+			ExpectFacts(contract.GitHubAppCreated{AppID: extensions.ExistingAppID, Slug: extensions.ExistingAppSlug, At: at}).
+			Expect(s.ExistingAppSaved(extensions.ExistingAppID, extensions.ExistingAppSlug, extensions.ExistingAppKeyPEM(), "rotated-secret")).
+			Expect(s.AppInstalledSaved(false))
+	})
+
+	for _, tt := range []struct {
+		name, id, key, webhook, field, hint, message string
+	}{
+		{"a non-numeric App ID", "abc", extensions.ExistingAppKeyPEM(), "whsec-1", "app_id", "app-id-hint", "Enter the numeric App ID from the GitHub App's settings"},
+		{"an empty App ID", "  ", extensions.ExistingAppKeyPEM(), "whsec-1", "app_id", "app-id-hint", "Enter the numeric App ID from the GitHub App's settings"},
+		{"an invalid private key", extensions.ExistingAppID, "not-a-pem-key", "whsec-1", "private_key", "private-key-hint", "Enter a valid RSA private key in PEM format"},
+		{"an empty webhook secret", extensions.ExistingAppID, extensions.ExistingAppKeyPEM(), "  ", "webhook_secret", "webhook-secret-hint", "Enter the webhook secret configured on the GitHub App"},
+	} {
+		f.Run("reject connecting an existing app with "+tt.name, func(s *extensions.Scenario) {
+			s.GivenNoGitHubApp().
+				Covers("SETUP-3.4.3").
+				When(connectExisting(tt.id, tt.key, tt.webhook)).
+				Then("nothing is saved, secrets stay out of the page, and the field error is shown").
+				ExpectStatus(http.StatusUnprocessableEntity).
+				ExpectFacts().
+				Expect(s.NothingSaved()).
+				ExpectText(`[role="alert"]`, tt.message).
+				ExpectElement(existingAppForm + ` input[name="app_id"][value="` + tt.id + `"]`).
+				ExpectBodyWithout("BEGIN RSA PRIVATE KEY").
+				ExpectBodyWithout("not-a-pem-key").
+				ExpectBodyWithout("whsec-1")
+			expectFieldError(s, tt.field, tt.hint)
+		})
+	}
+
+	f.Run("reject an existing app GitHub does not accept", func(s *extensions.Scenario) {
+		s.GivenNoGitHubApp().
+			Covers("SETUP-3.4.4").
+			When(connectExisting(extensions.ExistingAppID, extensions.OtherAppKeyPEM(), "whsec-bad")).
+			Then("nothing is saved, secrets stay out of the page, and the operator sees the rejection").
+			ExpectStatus(http.StatusUnprocessableEntity).
+			ExpectFacts().
+			Expect(s.NothingSaved()).
+			ExpectText(`[role="alert"]`, "GitHub did not accept this App ID and private key. Check both and try again.").
+			ExpectElement(existingAppForm + ` input[name="app_id"][value="` + extensions.ExistingAppID + `"]`).
+			ExpectBodyWithout("BEGIN RSA PRIVATE KEY").
+			ExpectBodyWithout("whsec-bad")
+	})
+
+	for _, tt := range []struct {
+		name  string
+		setup func(*extensions.Scenario)
+	}{
+		{"GitHub is unreachable", func(s *extensions.Scenario) { s.GivenGitHubUnreachable() }},
+		{"GitHub answers 500", func(s *extensions.Scenario) { s.GivenGitHubAnswers(http.StatusInternalServerError) }},
+		{"GitHub omits the app slug", func(s *extensions.Scenario) { s.GivenGitHubOmitsAppSlug() }},
+		{"GitHub hangs", func(s *extensions.Scenario) { s.GivenGitHubHangs() }},
+	} {
+		f.Run("fail connecting an existing app when "+tt.name, func(s *extensions.Scenario) {
+			tt.setup(s.GivenNoGitHubApp().Covers("SETUP-3.4.5"))
+			s.When(connectExisting(extensions.ExistingAppID, extensions.ExistingAppKeyPEM(), "whsec-502")).
+				Then("nothing is saved and the operator is asked to try again").
+				ExpectStatus(http.StatusBadGateway).
+				ExpectFacts().
+				Expect(s.NothingSaved()).
+				ExpectText(`[role="alert"]`, "Cannot reach GitHub to check the app. Try again.").
+				ExpectElement(existingAppForm + ` input[name="app_id"][value="` + extensions.ExistingAppID + `"]`).
+				ExpectBodyWithout("BEGIN RSA PRIVATE KEY").
+				ExpectBodyWithout("whsec-502")
+		})
+	}
+
+	f.Run("refuse connecting an existing app from another site", func(s *extensions.Scenario) {
+		s.GivenNoGitHubApp().
+			Covers("SETUP-3.4.6").
+			When(connectExisting(extensions.ExistingAppID, extensions.ExistingAppKeyPEM(), "whsec-1").WithHeader("Sec-Fetch-Site", "cross-site")).
+			Then("the request is refused and nothing is saved").
+			ExpectStatus(http.StatusForbidden).
+			ExpectFacts().
+			Expect(s.NothingSaved())
 	})
 
 	// SETUP-4. The OpenAI key

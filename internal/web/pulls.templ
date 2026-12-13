@@ -44,25 +44,25 @@ templ pullsPanel(pulls []domain.OpenPull, rate domain.MergeRate) {
 					<tbody>
 						for _, pull := range pulls {
 							<tr data-pull={ fmt.Sprintf("%s#%d", pull.Repository, pull.Number) } class={ ui.TableRow }>
-								<td data-cell="repository" data-label="Repository" class={ ui.TableCell + " font-medium wrap-anywhere" }>{ pull.Repository }</td>
-								<td data-cell="number" data-label="PR" class={ ui.TableCell }>
+								<td data-cell="repository" data-label="Repository" class={ ui.TableCell + " font-medium wrap-anywhere lg:max-w-xs" }>{ pull.Repository }</td>
+								<td data-cell="number" data-label="PR" class={ ui.TableCell + " whitespace-nowrap" }>
 									<a
 										id={ fmt.Sprintf("pull-%s-%d", strings.Replace(pull.Repository, "/", "--", 1), pull.Number) }
 										href={ templ.SafeURL(fmt.Sprintf("https://github.com/%s/pull/%d", pull.Repository, pull.Number)) }
 										aria-label={ pullLinkLabel(pull.Repository, pull.Number) }
-										class={ ui.Link + " inline-flex items-center gap-1 tabular-nums" }
+										class={ ui.Link + " inline-flex items-center gap-1 whitespace-nowrap tabular-nums" }
 									>
 										{ fmt.Sprintf("#%d", pull.Number) }
 										@ui.Icon(ui.IconExternal, "size-3 opacity-60")
 									</a>
 								</td>
-								<td data-cell="checks" data-label="Checks" class={ ui.TableCell }>
+								<td data-cell="checks" data-label="Checks" class={ ui.TableCell + " wrap-break-word lg:min-w-44" }>
 									<span class={ ui.Badge(checksBadge(pull.Checks)) + " max-w-full" }>
 										@ui.Icon(checksIcon(pull.Checks), "size-3")
-										<span class="min-w-0 wrap-anywhere whitespace-normal">{ pull.Checks }</span>
+										<span class="min-w-0 wrap-break-word whitespace-normal">{ pull.Checks }</span>
 									</span>
 								</td>
-								<td data-cell="decision" data-label="Decision" class={ ui.TableCell }>
+								<td data-cell="decision" data-label="Decision" class={ ui.TableCell + " lg:whitespace-nowrap" }>
 									<span class={ ui.Badge(decisionBadge(pull.Decision)) + " max-w-full" }>
 										switch decisionBadge(pull.Decision) {
 											case ui.Positive:
@@ -70,10 +70,10 @@ templ pullsPanel(pulls []domain.OpenPull, rate domain.MergeRate) {
 											case ui.Negative:
 												@ui.Icon(ui.IconCross, "size-3")
 										}
-										<span class="whitespace-normal">{ pull.Decision }</span>
+										<span>{ pull.Decision }</span>
 									</span>
 								</td>
-								<td data-cell="reason" data-label="Reason" class={ ui.TableCell + " text-muted-foreground wrap-anywhere" }>{ pull.Reason }</td>
+								<td data-cell="reason" data-label="Reason" class={ ui.TableCell + " text-muted-foreground wrap-break-word" }>{ pull.Reason }</td>
 							</tr>
 						}
 					</tbody>

@@ -69,6 +69,14 @@ AGENT-2.1.3. If the run's task has an OpenAI Base URL (INSTANCE-2.1 of the
 `openai_base_url`, so a local proxy can stand in for OpenAI. With an empty one, `gc` says nothing
 about the address and Codex uses OpenAI.
 
+AGENT-2.1.14. `gc` tells Codex which model to use with `--model`: the task's model when set, or
+`gpt-6.2-sol` when empty.
+
+AGENT-2.1.15. If the run's task has a reasoning effort (INSTANCE-2.1.3 of the
+[instance settings contract](instance-settings.md)), `gc` tells Codex to use it as
+`model_reasoning_effort`. With an empty one, `gc` says nothing about reasoning effort and Codex
+uses its default.
+
 AGENT-2.1.4. Codex gets an empty standard input, so it does not wait for one.
 
 AGENT-2.1.5. Each run gives Codex an empty `CODEX_HOME` of its own, so the operator's Codex

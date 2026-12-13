@@ -42,6 +42,7 @@ function showNetworkError(elt, message) {
   alert.className = "rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive"
   alert.textContent = message
   host.prepend(alert)
+  alert.scrollIntoView({ block: "nearest" })
 }
 
 document.addEventListener("htmx:beforeSend", (event) => {
@@ -89,25 +90,29 @@ window.addEventListener("pageshow", (event) => {
   if (event.persisted) {
     for (const finish of pending.values()) finish()
   } else if (document.activeElement === document.body && !location.hash) {
-    document.querySelector("main input[autofocus]:enabled")?.focus()
+    document.querySelector("main :is(input, textarea, select)[autofocus]:enabled")?.focus()
   }
 })
 
-document.addEventListener("input", (event) => {
+function clearFormFeedback(event) {
   const form = event.target.closest("form")
   form?.querySelector("[data-saved]")?.remove()
   clearNetworkError(form?.closest("#repositories-panel, #settings-panel") ?? form)
-})
+}
+
+document.addEventListener("input", clearFormFeedback)
+document.addEventListener("change", clearFormFeedback)
 
 document.addEventListener("htmx:afterSettle", (event) => {
   const panel = event.target
   if (!panel.matches("#settings-panel, #repositories-panel")) return
   if (document.activeElement !== document.body && !panel.contains(document.activeElement)) return
-  const invalid = panel.querySelector('input[aria-invalid="true"]')
+  const invalid = panel.querySelector('input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="true"]')
   if (invalid) return invalid.focus()
   const { xhr, requestConfig } = event.detail
   if (document.activeElement !== document.body || !restoreFocus.has(xhr)) return
-  const action = panel.querySelector(`button[hx-post="${CSS.escape(requestConfig.path)}"]`)
+  const path = CSS.escape(requestConfig.path)
+  const action = panel.querySelector(`button[hx-post="${path}"], form[hx-post="${path}"] button[type="submit"]`)
   const next = action ?? panel.querySelector('#repo, button[type="submit"]')
   next?.focus()
 })

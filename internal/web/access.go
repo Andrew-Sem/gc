@@ -17,7 +17,7 @@ func (s *server) guard(webhook http.Handler, next http.Handler) http.Handler {
 			webhook.ServeHTTP(w, r)
 			return
 		}
-		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/static/") {
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && strings.HasPrefix(r.URL.Path, "/static/") {
 			next.ServeHTTP(w, r)
 			return
 		}

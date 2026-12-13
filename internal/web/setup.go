@@ -216,6 +216,7 @@ type setupForm struct {
 	user         string
 	publicURL    string
 	organization string
+	appID        string
 	gitHubURL    string
 	open         string
 	// openAIBaseURL is what the base URL field of the OpenAI step holds.
@@ -503,6 +504,59 @@ func (s *server) finishGitHubApp(w http.ResponseWriter, r *http.Request) {
 	s.redirectAfterSave(w, r, form.status)
 }
 
+var numericAppID = regexp.MustCompile(`^[0-9]+$`)
+
+func (s *server) connectExistingGitHubApp(w http.ResponseWriter, r *http.Request) {
+	rawAppID := r.FormValue("app_id")
+	refuse := func(status int, field, problem string) {
+		form := s.setupForm(r)
+		form.open = "github"
+		form.appID = rawAppID
+		form.invalidField = field
+		form.problem = problem
+		s.renderSetup(w, r, status, form)
+	}
+	appID := strings.TrimSpace(rawAppID)
+	if !numericAppID.MatchString(appID) {
+		refuse(http.StatusUnprocessableEntity, "app_id", "Enter the numeric App ID from the GitHub App's settings")
+		return
+	}
+	privateKeyPEM := strings.TrimSpace(r.FormValue("private_key"))
+	key, err := github.ParsePrivateKey(privateKeyPEM)
+	if err != nil {
+		refuse(http.StatusUnprocessableEntity, "private_key", "Enter a valid RSA private key in PEM format")
+		return
+	}
+	webhookSecret := strings.TrimSpace(r.FormValue("webhook_secret"))
+	if webhookSecret == "" {
+		refuse(http.StatusUnprocessableEntity, "webhook_secret", "Enter the webhook secret configured on the GitHub App")
+		return
+	}
+	config := s.deps.GitHub
+	config.AppID = appID
+	config.PrivateKey = key
+	slug, err := github.New(config).AppSlug(r.Context())
+	if err != nil {
+		if errors.Is(err, github.ErrTokenRejected) {
+			refuse(http.StatusUnprocessableEntity, "", "GitHub did not accept this App ID and private key. Check both and try again.")
+			return
+		}
+		log.Printf("cannot check the GitHub App %s: %v", appID, err)
+		refuse(http.StatusBadGateway, "", "Cannot reach GitHub to check the app. Try again.")
+		return
+	}
+	before := statusOf(s.deps.Vault)
+	s.deps.Vault.SetSecrets(map[string]string{
+		contract.SecretAppID:        appID,
+		contract.SecretAppSlug:      slug,
+		contract.SecretAppKey:       privateKeyPEM,
+		contract.SecretWebhook:      webhookSecret,
+		contract.SecretAppInstalled: "",
+	})
+	s.deps.Journal.Append(contract.GitHubAppCreated{AppID: appID, Slug: slug, At: time.Now().UTC()})
+	s.redirectAfterSave(w, r, before)
+}
+
 func (s *server) saveOpenAIKey(w http.ResponseWriter, r *http.Request) {
 	refuse := func(status int, field, problem string) {
 		form := s.setupForm(r)
@@ -519,8 +573,8 @@ func (s *server) saveOpenAIKey(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusUnprocessableEntity, "openai_api_key", "Enter the OpenAI key")
 		return
 	}
-	inEffect := domain.OpenAIBaseURL(s.journal.Facts())
-	base := inEffect
+	current := domain.InstanceSettingsOf(s.journal.Facts())
+	base := current.OpenAIBaseURL
 	if _, sent := r.PostForm["openai_base_url"]; sent {
 		normalized, valid := domain.NormalizeBaseURL(r.PostFormValue("openai_base_url"))
 		if !valid {
@@ -539,8 +593,13 @@ func (s *server) saveOpenAIKey(w http.ResponseWriter, r *http.Request) {
 	}
 	before := statusOf(s.deps.Vault)
 	now := time.Now().UTC()
-	if base != inEffect {
-		s.deps.Journal.Append(contract.SettingsChanged{OpenAIBaseURL: base, At: now})
+	if base != current.OpenAIBaseURL {
+		s.deps.Journal.Append(contract.SettingsChanged{
+			OpenAIBaseURL: base,
+			Model:         current.Model,
+			Reasoning:     current.Reasoning,
+			At:            now,
+		})
 	}
 	s.deps.Vault.SetSecrets(map[string]string{contract.SecretOpenAIKey: key})
 	s.deps.Journal.Append(contract.OpenAIKeySaved{At: now})

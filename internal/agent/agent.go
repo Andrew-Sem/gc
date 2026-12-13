@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -23,6 +24,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Andrew-Sem/gc/internal/domain"
 	"github.com/Andrew-Sem/gc/internal/github"
 	"github.com/Andrew-Sem/gc/specs/contract"
 )
@@ -301,7 +303,7 @@ func (c Codex) Work(ctx context.Context, task contract.AgentTask) (contract.Agen
 		return contract.AgentResult{}, err
 	}
 
-	tokens, err := c.runCodex(ctx, task.OpenAIBaseURL, workingCopy, home, temporary, schema, answerFile, prompt(open))
+	tokens, err := c.runCodex(ctx, task, workingCopy, home, temporary, schema, answerFile, prompt(open))
 	if err != nil {
 		return contract.AgentResult{Tokens: tokens}, err
 	}
@@ -381,7 +383,7 @@ func prompt(open []github.OpenPR) string {
 	return text.String()
 }
 
-func (c Codex) runCodex(ctx context.Context, baseURL, workingCopy, home, temporary, schema, answerFile, prompt string) (contract.TokenUsage, error) {
+func (c Codex) runCodex(ctx context.Context, task contract.AgentTask, workingCopy, home, temporary, schema, answerFile, prompt string) (contract.TokenUsage, error) {
 	args := []string{
 		"exec", "--ephemeral", "--json",
 		"--sandbox", "workspace-write",
@@ -390,8 +392,12 @@ func (c Codex) runCodex(ctx context.Context, baseURL, workingCopy, home, tempora
 		"-c", "sandbox_workspace_write.exclude_slash_tmp=true",
 		"-c", fmt.Sprintf("sandbox_workspace_write.writable_roots=[%q]", temporary),
 	}
-	if baseURL != "" {
-		args = append(args, "-c", fmt.Sprintf("openai_base_url=%q", baseURL))
+	if task.OpenAIBaseURL != "" {
+		args = append(args, "-c", fmt.Sprintf("openai_base_url=%q", task.OpenAIBaseURL))
+	}
+	args = append(args, "--model", cmp.Or(task.Model, domain.DefaultModel))
+	if task.Reasoning != "" {
+		args = append(args, "-c", fmt.Sprintf("model_reasoning_effort=%q", task.Reasoning))
 	}
 	args = append(args, "--output-schema", schema, "--output-last-message", answerFile, prompt)
 

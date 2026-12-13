@@ -41,6 +41,8 @@ type AgentResult struct {
 type AgentTask struct {
 	Repository          string
 	OpenAIBaseURL       string
+	Model               string
+	Reasoning           string
 	ReportInDescription bool
 }
 

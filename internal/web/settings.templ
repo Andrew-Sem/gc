@@ -23,10 +23,10 @@ templ settingsPanel(form settingsForm) {
 			}
 			@ui.SettingSection("Pull requests") {
 				@ui.SettingRow("Merge green PRs", "Merge a PR once all its checks pass.", "setting-merge") {
-					<input id="setting-merge" type="checkbox" name="merge" checked?={ form.Merge } aria-describedby="setting-merge-hint" class={ ui.Switch }/>
+					<input id="setting-merge" type="checkbox" role="switch" name="merge" checked?={ form.Merge } aria-describedby="setting-merge-hint" class={ ui.Switch }/>
 				}
 				@ui.SettingRow("Report in the PR description", "Instead of a report file in the PR.", "setting-report") {
-					<input id="setting-report" type="checkbox" name="report_in_description" checked?={ form.InDescription } aria-describedby="setting-report-hint" class={ ui.Switch }/>
+					<input id="setting-report" type="checkbox" role="switch" name="report_in_description" checked?={ form.InDescription } aria-describedby="setting-report-hint" class={ ui.Switch }/>
 				}
 			}
 			@settingsSave("save-repository-settings", form.Problem, form.Saved)

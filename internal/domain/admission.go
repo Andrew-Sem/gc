@@ -49,9 +49,12 @@ func Admit(journal contract.Journal, repository string) (contract.AdmissionAppro
 		journal.Append(contract.AdmissionDeclined{Repository: repository, Open: open, Limit: settings.Limit})
 		return contract.AdmissionApproved{}, false
 	}
+	instance := InstanceSettingsOf(facts)
 	approval := contract.AdmissionApproved{
 		Repository:          repository,
-		OpenAIBaseURL:       OpenAIBaseURL(facts),
+		OpenAIBaseURL:       instance.OpenAIBaseURL,
+		Model:               instance.Model,
+		Reasoning:           instance.Reasoning,
 		ReportInDescription: settings.ReportInDescription,
 	}
 	journal.Append(approval)

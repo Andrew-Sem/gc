@@ -58,12 +58,14 @@ func TestAdminAccess(t *testing.T) {
 		{"the event stream", spec.Get("/runs/events").WithHeader("Accept", "text/event-stream"), "/login?next=%2Fruns%2Fevents"},
 		{"the event stream with a mixed-case media type", spec.Get("/runs/events").WithHeader("Accept", "Text/Event-Stream"), "/login?next=%2Fruns%2Fevents"},
 		{"the pull requests panel", spec.Get("/pulls/panel").WithHeader("HX-Request", "true"), "/login?next=%2Fpulls%2Fpanel"},
+		{"the model list", spec.Get("/settings/models").WithHeader("HX-Request", "true"), "/login?next=%2Fsettings%2Fmodels"},
 		{"a connect", spec.Post("/repositories").WithForm("repo", "acme/web"), "/login"},
 		{"a disconnect", spec.Post("/repositories/acme/api/disconnect"), "/login"},
 		{"a run request", spec.Post("/repositories/acme/api/run"), "/login"},
 		{"a sweep request", spec.Post("/repositories/acme/api/sweep"), "/login"},
 		{"a settings save", spec.Post("/repositories/acme/api/settings").WithForm("pace", "1").WithForm("limit", "100").WithForm("merge", "on"), "/login"},
 		{"an instance settings save", spec.Post("/settings").WithForm("openai_base_url", "http://evil.example"), "/login"},
+		{"an existing GitHub App save", spec.Post("/setup/github/existing").WithForm("app_id", "4242"), "/login"},
 		{"a sign-out", spec.Post("/logout"), "/login"},
 	}
 	for _, tt := range others {

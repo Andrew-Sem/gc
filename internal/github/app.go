@@ -63,6 +63,30 @@ func (c *Client) ConvertManifest(ctx context.Context, code string) (CreatedApp, 
 	return CreatedApp{ID: strconv.FormatInt(id, 10), Slug: answer.Slug, PrivateKey: answer.PEM, WebhookSecret: answer.WebhookSecret}, nil
 }
 
+// AppSlug checks the app's ID and private key with GitHub and returns the app's slug.
+func (c *Client) AppSlug(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, manifestLimit)
+	defer cancel()
+	resp, err := c.send(ctx, http.MethodGet, c.apiURL+"/app", c.appToken(), nil)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	switch {
+	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+		return "", ErrTokenRejected
+	case resp.StatusCode != http.StatusOK:
+		return "", fmt.Errorf("%w: answered %d", ErrFailed, resp.StatusCode)
+	}
+	var app struct {
+		Slug string `json:"slug"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&app); err != nil || app.Slug == "" {
+		return "", fmt.Errorf("%w: no slug in the answer", ErrFailed)
+	}
+	return app.Slug, nil
+}
+
 // ParsePrivateKey reads the app's private key in PEM, as GitHub gives it.
 func ParsePrivateKey(text string) (*rsa.PrivateKey, error) {
 	block, _ := pem.Decode([]byte(text))

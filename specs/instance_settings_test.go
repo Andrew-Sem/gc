@@ -339,4 +339,205 @@ func TestInstanceSettings(t *testing.T) {
 				contract.AgentTask{Repository: "acme/api", OpenAIBaseURL: "https://other.example"},
 			))
 	})
+
+	f.Run("the OpenAI form includes model and reasoning fields", func(s *extensions.Scenario) {
+		s.Covers("INSTANCE-1.1.11", "INSTANCE-1.1.13").
+			Given(contract.SettingsChanged{Model: "gpt-6.3-astra", Reasoning: "high", At: at("00:00")}).
+			When(open).
+			Then("the model input, its datalist hook, and the reasoning select show the saved values").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts().
+			Expect(s.OpenAIAsked()).
+			ExpectText(`label[for="settings-model"]`, "Model").
+			ExpectElement(`#openai-settings input#settings-model[name="model"][value="gpt-6.3-astra"][placeholder="gpt-6.2-sol"][list="model-options"][aria-describedby="settings-model-hint"]`).
+			ExpectText(`#settings-model-hint`, "Choose a suggestion or enter a model ID, or leave blank to use gpt-6.2-sol.").
+			ExpectElement(`#openai-settings datalist#model-options[hx-get="/settings/models"][hx-trigger="load"][hx-target="this"][hx-swap="outerHTML"]`).
+			ExpectText(`label[for="settings-reasoning"]`, "Reasoning effort").
+			ExpectElement(`#openai-settings select#settings-reasoning[name="reasoning"][aria-describedby="settings-reasoning-hint"]`).
+			ExpectText(`#settings-reasoning-hint`, "How hard the model reasons, or Default to let Codex choose.").
+			ExpectText(`#settings-reasoning option[value=""]`, "Default").
+			ExpectText(`#settings-reasoning option[value="none"]`, "None").
+			ExpectText(`#settings-reasoning option[value="minimal"]`, "Minimal").
+			ExpectText(`#settings-reasoning option[value="low"]`, "Low").
+			ExpectText(`#settings-reasoning option[value="medium"]`, "Medium").
+			ExpectText(`#settings-reasoning option[value="high"][selected]`, "High").
+			ExpectText(`#settings-reasoning option[value="xhigh"]`, "Extra high").
+			ExpectText(`#settings-reasoning option[value="max"]`, "Max")
+	})
+
+	f.Run("suggest models from the official OpenAI endpoint", func(s *extensions.Scenario) {
+		s.GivenOpenAIListsModels("gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.3-astra", "", "o3").
+			Covers("INSTANCE-1.1.12").
+			When(spec.Get("/settings/models")).
+			Then("the datalist holds unique non-empty models sorted by ID and writes no facts").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts().
+			Expect(s.OpenAIAsked("GET "+extensions.FakeOpenAIURL+"/models")).
+			ExpectNoElement(extensions.WholePage).
+			ExpectElement(`datalist#model-options`).
+			ExpectElementCount(`datalist#model-options option`, 3).
+			ExpectElement(`datalist#model-options option:nth-child(1)[value="gpt-6.2-sol"]`).
+			ExpectElement(`datalist#model-options option:nth-child(2)[value="gpt-6.3-astra"]`).
+			ExpectElement(`datalist#model-options option:nth-child(3)[value="o3"]`)
+	})
+
+	f.Run("suggest models from the saved proxy base URL", func(s *extensions.Scenario) {
+		s.GivenOpenAIListsModels("gpt-6.3-astra", "gpt-6.2-sol").
+			Covers("INSTANCE-1.1.12").
+			Given(saved(proxy)).
+			When(spec.Get("/settings/models")).
+			Then("the model list comes from the configured proxy").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts().
+			Expect(s.OpenAIAsked("GET "+proxy+"/models")).
+			ExpectElementCount(`datalist#model-options option`, 2).
+			ExpectElement(`datalist#model-options option:nth-child(1)[value="gpt-6.2-sol"]`).
+			ExpectElement(`datalist#model-options option:nth-child(2)[value="gpt-6.3-astra"]`)
+	})
+
+	for _, tt := range []struct {
+		name  string
+		setup func(*extensions.Scenario)
+	}{
+		{"OpenAI is unreachable", func(s *extensions.Scenario) { s.GivenOpenAIUnreachable() }},
+		{"OpenAI answers 500", func(s *extensions.Scenario) { s.GivenOpenAIAnswers(http.StatusInternalServerError) }},
+		{"OpenAI redirects", func(s *extensions.Scenario) { s.GivenOpenAIAnswers(http.StatusFound) }},
+		{"OpenAI returns unreadable JSON", func(s *extensions.Scenario) { s.GivenOpenAIReturnsBody("not json") }},
+	} {
+		f.Run("suggest no models when "+tt.name, func(s *extensions.Scenario) {
+			tt.setup(s.Covers("INSTANCE-1.1.12"))
+			s.When(spec.Get("/settings/models")).
+				Then("the datalist is empty and no fact is written").
+				ExpectStatus(http.StatusOK).
+				ExpectFacts().
+				ExpectElement(`datalist#model-options`).
+				ExpectNoElement(`datalist#model-options option`)
+		})
+	}
+
+	f.Run("save a model and reasoning effort", func(s *extensions.Scenario) {
+		s.Covers("INSTANCE-1.2.10").
+			Given(saved(proxy)).
+			When(spec.Post("/settings").WithForm("openai_base_url", proxy).WithForm("model", "  gpt-6.3-astra  ").WithForm("reasoning", " MAX ")).
+			Then("both are normalized and saved without asking OpenAI").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts(contract.SettingsChanged{OpenAIBaseURL: proxy, Model: "gpt-6.3-astra", Reasoning: "max", At: at("00:00")}).
+			Expect(s.OpenAIAsked()).
+			ExpectElement(`#settings-model[value="gpt-6.3-astra"]`).
+			ExpectElement(`#settings-reasoning option[value="max"][selected]`).
+			ExpectText(savedStatus, "Saved")
+	})
+
+	f.Run("save unchanged model and reasoning effort", func(s *extensions.Scenario) {
+		s.Covers("INSTANCE-1.2.10").
+			Given(contract.SettingsChanged{OpenAIBaseURL: proxy, Model: "gpt-6.3-astra", Reasoning: "high", At: at("00:00")}).
+			When(spec.Post("/settings").WithForm("openai_base_url", proxy).WithForm("model", "gpt-6.3-astra").WithForm("reasoning", "high")).
+			Then("no fact is written and the panel says saved").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts().
+			ExpectText(savedStatus, "Saved")
+	})
+
+	f.Run("omitting model and reasoning keeps them in effect", func(s *extensions.Scenario) {
+		s.Covers("INSTANCE-1.2.10").
+			Given(contract.SettingsChanged{OpenAIBaseURL: proxy, Model: "gpt-6.3-astra", Reasoning: "high", At: at("00:00")}).
+			When(save("https://other.example")).
+			Then("changing only the base URL preserves the saved model and reasoning").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts(contract.SettingsChanged{OpenAIBaseURL: "https://other.example", Model: "gpt-6.3-astra", Reasoning: "high", At: at("00:00")}).
+			ExpectElement(`#settings-model[value="gpt-6.3-astra"]`).
+			ExpectElement(`#settings-reasoning option[value="high"][selected]`)
+	})
+
+	f.Run("clear model and reasoning back to defaults", func(s *extensions.Scenario) {
+		s.Covers("INSTANCE-1.2.11").
+			Given(contract.SettingsChanged{OpenAIBaseURL: proxy, Model: "gpt-6.3-astra", Reasoning: "high", At: at("00:00")}).
+			When(spec.Post("/settings").WithForm("openai_base_url", proxy).WithForm("model", "  ").WithForm("reasoning", "")).
+			Then("both are cleared in SettingsChanged").
+			ExpectStatus(http.StatusOK).
+			ExpectFacts(contract.SettingsChanged{OpenAIBaseURL: proxy, At: at("00:00")}).
+			ExpectElement(`#settings-model[value=""]`).
+			ExpectElement(`#settings-reasoning option[value=""][selected]`).
+			ExpectText(savedStatus, "Saved")
+	})
+
+	for _, tt := range []struct{ name, value, attr string }{
+		{"with a space", "gpt 6.2", "gpt 6.2"},
+		{"with a tab", "gpt-6.2-sol\tfast", `gpt-6.2-sol\9 fast`},
+		{"with a newline", "gpt-6.2-sol\nfast", `gpt-6.2-sol\a fast`},
+		{"with a leading hyphen", "-gpt-6.2-sol", "-gpt-6.2-sol"},
+	} {
+		f.Run("reject a model "+tt.name, func(s *extensions.Scenario) {
+			s.Covers("INSTANCE-1.2.12", "INSTANCE-1.2.7").
+				When(spec.Post("/settings").WithForm("openai_base_url", proxy).WithForm("model", tt.value).WithForm("reasoning", " HIGH ")).
+				Then("the request is rejected, nothing is saved, and only the model field is marked invalid").
+				ExpectStatus(http.StatusUnprocessableEntity).
+				ExpectFacts().
+				Expect(s.OpenAIAsked()).
+				ExpectText(settingsAlert, "Enter a model ID without spaces or a leading hyphen").
+				ExpectElement(`#settings-model[value="`+tt.attr+`"][aria-invalid="true"][aria-describedby="settings-model-hint settings-model-error"]`).
+				ExpectText(`#settings-model-error`, "Enter a model ID without spaces or a leading hyphen").
+				ExpectNoElement(`#settings-openai-base-url[aria-invalid]`).
+				ExpectNoElement(`#settings-reasoning[aria-invalid]`).
+				ExpectElement(baseURLField(proxy)).
+				ExpectElement(`#settings-reasoning option[value="high"][selected]`).
+				ExpectNoElement(savedStatus)
+		})
+	}
+
+	f.Run("reject an unknown reasoning effort", func(s *extensions.Scenario) {
+		s.Covers("INSTANCE-1.2.13", "INSTANCE-1.2.7").
+			When(spec.Post("/settings").WithForm("openai_base_url", proxy).WithForm("model", "gpt-6.3-astra").WithForm("reasoning", "ultra")).
+			Then("the request is rejected, nothing is saved, and only the reasoning field is marked invalid").
+			ExpectStatus(http.StatusUnprocessableEntity).
+			ExpectFacts().
+			Expect(s.OpenAIAsked()).
+			ExpectText(settingsAlert, "Choose one of: none, minimal, low, medium, high, xhigh, max, or leave default").
+			ExpectElement(`#settings-reasoning[aria-invalid="true"][aria-describedby="settings-reasoning-hint settings-reasoning-error"]`).
+			ExpectText(`#settings-reasoning-error`, "Choose one of: none, minimal, low, medium, high, xhigh, max, or leave default").
+			ExpectNoElement(`#settings-openai-base-url[aria-invalid]`).
+			ExpectNoElement(`#settings-model[aria-invalid]`).
+			ExpectElement(`#settings-model[value="gpt-6.3-astra"]`).
+			ExpectNoElement(savedStatus)
+	})
+
+	f.Run("an approval carries the saved model and reasoning and snapshots them across runs", func(s *extensions.Scenario) {
+		initial := contract.SettingsChanged{OpenAIBaseURL: proxy, Model: "gpt-6.2-sol", Reasoning: "high", At: at("00:00")}
+		updated := contract.SettingsChanged{OpenAIBaseURL: proxy, Model: "gpt-6.3-astra", Reasoning: "xhigh", At: at("15:10")}
+		s.Covers("INSTANCE-2.1.3").
+			Given(connected, initial).
+			GivenAgentWorksFor(30*time.Minute).
+			GivenFactWrittenAt("15:10", updated).
+			WhenRunning("14:59", time.Hour+32*time.Minute).
+			Then("the 15:00 run keeps the old model and reasoning, and the 16:00 run gets the new").
+			ExpectFacts(
+				contract.AdmissionApproved{Repository: "acme/api", OpenAIBaseURL: proxy, Model: "gpt-6.2-sol", Reasoning: "high"},
+				contract.AgentRunStarted{Run: 1, Repository: "acme/api", At: at("15:00")},
+				updated,
+				contract.AgentRunFinished{Run: 1, Repository: "acme/api", Outcome: contract.OutcomeNoPR, At: at("15:30")},
+				contract.AdmissionApproved{Repository: "acme/api", OpenAIBaseURL: proxy, Model: "gpt-6.3-astra", Reasoning: "xhigh"},
+				contract.AgentRunStarted{Run: 2, Repository: "acme/api", At: at("16:00")},
+				contract.AgentRunFinished{Run: 2, Repository: "acme/api", Outcome: contract.OutcomeNoPR, At: at("16:30")},
+			).
+			Expect(s.AgentGotTasks(
+				contract.AgentTask{Repository: "acme/api", OpenAIBaseURL: proxy, Model: "gpt-6.2-sol", Reasoning: "high"},
+				contract.AgentTask{Repository: "acme/api", OpenAIBaseURL: proxy, Model: "gpt-6.3-astra", Reasoning: "xhigh"},
+			))
+	})
+
+	f.Run("a run request carries the saved model and reasoning", func(s *extensions.Scenario) {
+		initial := contract.SettingsChanged{OpenAIBaseURL: proxy, Model: "gpt-6.3-astra", Reasoning: "medium", At: at("00:00")}
+		s.Covers("INSTANCE-2.1.3").
+			Given(connected, initial, contract.RepositorySettingsChanged{Repository: "acme/api", Pace: 24, Limit: 12, At: at("00:00")}).
+			GivenRunRequestedAt("acme/api", "10:30").
+			WhenRunning("10:29", 2*time.Minute).
+			Then("the approval on request carries them to the agent").
+			ExpectFacts(
+				contract.RunRequested{Repository: "acme/api"},
+				contract.AdmissionApproved{Repository: "acme/api", OpenAIBaseURL: proxy, Model: "gpt-6.3-astra", Reasoning: "medium"},
+				contract.AgentRunStarted{Run: 1, Repository: "acme/api", At: at("10:30")},
+				contract.AgentRunFinished{Run: 1, Repository: "acme/api", Outcome: contract.OutcomeNoPR, At: at("10:30")},
+			).
+			Expect(s.AgentGotTasks(contract.AgentTask{Repository: "acme/api", OpenAIBaseURL: proxy, Model: "gpt-6.3-astra", Reasoning: "medium"}))
+	})
 }

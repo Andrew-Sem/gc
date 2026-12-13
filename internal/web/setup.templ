@@ -9,40 +9,46 @@ import (
 
 templ setupView(form setupForm) {
 	@ui.Page("Setup", ui.Setup) {
-		@ui.Heading("Setup", "")
-		@setupProgress(form.status, form.openStep())
-		@formError(form.problem)
-		<div id="setup">
-			switch form.openStep() {
-				case "login":
-					@setupStep(form, "login", "Login", false) {
-						@loginForm(form)
-					}
-				case "github":
-					@setupStep(form, "github", "GitHub App", form.status.gitHub()) {
-						if form.status.gitHub() {
-							@appInstall(form)
-							@replaceApp(form)
-							@setupActions("", "") {
-								<a id="setup-next" href="/setup" class={ ui.Button(ui.Primary, ui.Regular) }>
-									Next
-									@ui.Icon(ui.IconNext, "")
-								</a>
-							}
-						} else if form.status.app {
-							@appToInstall(form)
-						} else {
-							@gitHubForm(form)
-						}
-					}
-				case "openai":
-					@setupStep(form, "openai", "OpenAI key", form.status.openAI) {
-						if form.status.openAI {
-							<p class="text-sm text-muted-foreground">A key is saved.</p>
-						}
-						@openAIForm(form)
-					}
+		<div class="mx-auto flex w-full max-w-md flex-col gap-6">
+			@ui.Heading("Setup", "")
+			if !form.status.done() {
+				@setupProgress(form.status, form.openStep())
 			}
+			@formError(form.problem)
+			<div id="setup">
+				switch form.openStep() {
+					case "login":
+						@setupStep(form, "login", "Login", false) {
+							@loginForm(form)
+						}
+					case "github":
+						@setupStep(form, "github", "GitHub App", form.status.gitHub()) {
+							if form.status.gitHub() {
+								@appInstall(form)
+								@replaceApp(form)
+								if !form.status.done() {
+									@setupActions("", "") {
+										<a id="setup-next" href="/setup" class={ ui.Button(ui.Primary, ui.Regular) }>
+											Next
+											@ui.Icon(ui.IconNext, "")
+										</a>
+									}
+								}
+							} else if form.status.app {
+								@appToInstall(form)
+							} else {
+								@gitHubForm(form)
+							}
+						}
+					case "openai":
+						@setupStep(form, "openai", "OpenAI key", form.status.openAI) {
+							if form.status.openAI {
+								<p class="text-sm text-muted-foreground">A key is saved.</p>
+							}
+							@openAIForm(form)
+						}
+				}
+			</div>
 		</div>
 	}
 }
@@ -178,7 +184,7 @@ templ loginForm(form setupForm) {
 							{ fieldDescription("setup-code-hint", form.problem != "")... }
 						/>
 					</ui-otp-input-control>
-					@otpCells()
+					@otpCells(form.problem != "")
 				</ui-otp-input>
 				<span id="setup-code-hint" class="text-xs font-normal text-muted-foreground">Find the 8-character code in the startup logs for gc. Enter or paste it to continue automatically.</span>
 			</div>
@@ -204,7 +210,7 @@ templ loginForm(form setupForm) {
 					<ui-otp-input-control>
 						<input value={ codeChars(form.code) } disabled aria-labelledby="setup-code-label"/>
 					</ui-otp-input-control>
-					@otpCells()
+					@otpCells(false)
 				</ui-otp-input>
 				<input type="hidden" name="code" value={ form.code }/>
 			</div>
@@ -217,21 +223,25 @@ templ loginForm(form setupForm) {
 	}
 }
 
-templ otpCells() {
+templ otpCells(invalid bool) {
 	<div class="flex w-full items-center gap-2">
-		@otpGroup(0)
+		@otpGroup(0, invalid)
 		<ui-otp-input-separator class="text-muted-foreground">–</ui-otp-input-separator>
-		@otpGroup(4)
+		@otpGroup(4, invalid)
 	</div>
 }
 
 // otpGroup is four cells of the setup code, starting at the given index.
-templ otpGroup(first int) {
+templ otpGroup(first int, invalid bool) {
 	<ui-otp-input-group class="flex flex-1">
 		for i := first; i < first+4; i++ {
 			<ui-otp-input-slot
 				index={ strconv.Itoa(i) }
-				class="relative grid h-10 flex-1 place-items-center border-y border-r border-input bg-input/30 font-mono text-base uppercase first:rounded-l-md first:border-l last:rounded-r-md data-active:z-10 data-active:ring-2 data-active:ring-ring/50 data-disabled:border-success/50 data-disabled:bg-success/10"
+				class={
+					"relative grid h-10 flex-1 place-items-center border-y border-r bg-transparent dark:bg-background/50 font-mono text-base uppercase first:rounded-l-md first:border-l last:rounded-r-md data-active:z-10 data-active:ring-2 data-disabled:border-success/50 data-disabled:bg-success/10",
+					templ.KV("border-input data-active:ring-ring/50", !invalid),
+					templ.KV("border-destructive data-active:ring-destructive/30", invalid),
+				}
 			></ui-otp-input-slot>
 		}
 	</ui-otp-input-group>
@@ -272,8 +282,11 @@ templ appToInstall(form setupForm) {
 }
 
 templ replaceApp(form setupForm) {
-	<details open?={ form.invalidField != "" } class="text-sm">
-		<summary class="cursor-pointer font-medium text-muted-foreground hover:text-foreground">Replace the app</summary>
+	<details open?={ form.invalidField != "" || form.appID != "" } class="group text-sm">
+		<summary class="inline-flex w-fit cursor-pointer list-none items-center gap-1.5 font-medium text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+			Replace the app
+			@ui.Icon(ui.IconChevronDown, "size-4 transition-transform group-open:rotate-180")
+		</summary>
 		<div class="pt-4">
 			@gitHubForm(form)
 		</div>
@@ -281,47 +294,107 @@ templ replaceApp(form setupForm) {
 }
 
 templ gitHubForm(form setupForm) {
-	<form id="github-app" method="post" action="/setup/github" class="flex flex-col gap-4">
-		@field("public-url", "Public address") {
-			<ui-input>
-				<input
-					id="public-url"
-					name="public_url"
-					type="url"
-					required
-					value={ form.publicURL }
-					autocomplete="off"
-					spellcheck="false"
-					{ form.fieldAttributes("public_url", "public-url-hint")... }
-					class={ ui.Input }
-				/>
-			</ui-input>
-			<span id="public-url-hint" class="text-xs font-normal text-muted-foreground">Use the address where GitHub can reach gc to deliver webhooks.</span>
-		}
-		@field("organization", "Organization") {
-			<ui-input>
-				<input
-					id="organization"
-					name="organization"
-					value={ form.organization }
-					placeholder="Optional"
-					autocomplete="off"
-					autocapitalize="none"
-					autocorrect="off"
-					spellcheck="false"
-					{ form.fieldAttributes("organization", "organization-hint")... }
-					class={ ui.Input }
-				/>
-			</ui-input>
-			<span id="organization-hint" class="text-xs font-normal text-muted-foreground">Leave empty to create the app on your own account.</span>
-		}
-		if form.local() {
-			@localWarning()
-		}
-		@setupActions("", "") {
-			@formSubmit("Create GitHub App")
-		}
-	</form>
+	<div class="flex flex-col gap-6">
+		<form id="github-app" method="post" action="/setup/github" class="flex flex-col gap-4">
+			@field("public-url", "Public address") {
+				<ui-input name="public_url" default-value={ form.publicURL } required class="contents">
+					<input
+						id="public-url"
+						name="public_url"
+						type="url"
+						required
+						value={ form.publicURL }
+						autocomplete="off"
+						spellcheck="false"
+						{ form.fieldAttributes("public_url", "public-url-hint")... }
+						class={ ui.Input }
+					/>
+				</ui-input>
+				<span id="public-url-hint" class="text-xs font-normal text-muted-foreground">Use the address where GitHub can reach gc to deliver webhooks.</span>
+			}
+			@field("organization", "Organization") {
+				<ui-input name="organization" default-value={ form.organization } class="contents">
+					<input
+						id="organization"
+						name="organization"
+						value={ form.organization }
+						placeholder="Optional"
+						autocomplete="off"
+						autocapitalize="none"
+						autocorrect="off"
+						spellcheck="false"
+						{ form.fieldAttributes("organization", "organization-hint")... }
+						class={ ui.Input }
+					/>
+				</ui-input>
+				<span id="organization-hint" class="text-xs font-normal text-muted-foreground">Leave empty to create the app on your own account.</span>
+			}
+			if form.local() {
+				@localWarning()
+			}
+			@setupActions("", "") {
+				@formSubmit("Create GitHub App")
+			}
+		</form>
+		<div class="flex flex-col gap-4 border-t pt-6">
+			<div class="flex flex-col gap-1">
+				<p class="text-sm font-semibold">Or connect an existing GitHub App</p>
+				<p class="text-xs text-muted-foreground">Enter the credentials from an app you already created on GitHub. Point its webhook at <code class="font-mono">/webhooks/github</code>.</p>
+			</div>
+			<form id="github-existing-app" method="post" action="/setup/github/existing" class="flex flex-col gap-4">
+				@field("app-id", "App ID") {
+					<ui-input name="app_id" default-value={ form.appID } required class="contents">
+						<input
+							id="app-id"
+							name="app_id"
+							inputmode="numeric"
+							required
+							value={ form.appID }
+							placeholder="123456"
+							autocomplete="off"
+							spellcheck="false"
+							{ form.fieldAttributes("app_id", "app-id-hint")... }
+							class={ ui.Input }
+						/>
+					</ui-input>
+					<span id="app-id-hint" class="text-xs font-normal text-muted-foreground">Find the numeric App ID on the app’s General settings page on GitHub.</span>
+				}
+				@field("private-key", "Private key (PEM)") {
+					<ui-textarea name="private_key" required class="contents" data-agent-secret>
+						<textarea
+							id="private-key"
+							name="private_key"
+							required
+							rows="5"
+							placeholder="Paste PEM private key"
+							autocomplete="off"
+							spellcheck="false"
+							{ form.fieldAttributes("private_key", "private-key-hint")... }
+							class={ ui.Textarea }
+						></textarea>
+					</ui-textarea>
+					<span id="private-key-hint" class="text-xs font-normal text-muted-foreground">Paste the PEM private key generated for this app.</span>
+				}
+				@field("webhook-secret", "Webhook secret") {
+					<ui-password-input name="webhook_secret" required class="contents" data-agent-secret>
+						<input
+							id="webhook-secret"
+							name="webhook_secret"
+							type="password"
+							required
+							autocomplete="off"
+							{ form.fieldAttributes("webhook_secret", "webhook-secret-hint")... }
+							class={ ui.Input }
+						/>
+					</ui-password-input>
+					<span id="webhook-secret-hint" class="text-xs font-normal text-muted-foreground">The webhook secret configured in the GitHub App’s settings.</span>
+				}
+				@setupActions("", "") {
+					@formSubmit("Connect GitHub App")
+				}
+			</form>
+		</div>
+	</div>
 }
 
 templ localWarning() {
@@ -333,7 +406,7 @@ templ localWarning() {
 templ openAIForm(form setupForm) {
 	<form id="openai-key" method="post" action="/setup/openai" class="flex flex-col gap-4">
 		@field("openai-api-key", "OpenAI key") {
-			<ui-password-input name="openai_api_key" required>
+			<ui-password-input name="openai_api_key" required class="contents" data-agent-secret>
 				<input
 					id="openai-api-key"
 					name="openai_api_key"
@@ -351,7 +424,7 @@ templ openAIForm(form setupForm) {
 			</span>
 		}
 		@field("openai-base-url", "Base URL") {
-			<ui-input>
+			<ui-input name="openai_base_url" default-value={ form.openAIBaseURL } class="contents">
 				<input
 					id="openai-base-url"
 					name="openai_base_url"
@@ -374,40 +447,42 @@ templ openAIForm(form setupForm) {
 
 templ manifestView(page manifestPage) {
 	@ui.Page("Create the GitHub App", ui.Setup) {
-		@ui.Heading("Setup", "")
-		if !page.status.done() {
-			@setupProgress(page.status, "github")
-		}
-		@ui.Card("Review GitHub App access", "On GitHub, choose a name for the app and confirm these permissions and events.") {
-			<div class="flex flex-col gap-4 text-sm">
-				<ul id="app-permissions" class="flex flex-col gap-2">
-					for _, p := range appPermissions {
-						<li data-permission={ p.Name } class="flex flex-col">
-							<span><span class="font-mono">{ p.Name }</span><span class="text-muted-foreground">{ ": " + p.Access }</span></span>
-							<span data-why class="text-xs text-muted-foreground">{ p.Why }</span>
-						</li>
+		<div class="mx-auto flex w-full max-w-md flex-col gap-6">
+			@ui.Heading("Setup", "")
+			if !page.status.done() {
+				@setupProgress(page.status, "github")
+			}
+			@ui.Card("Review GitHub App access", "On GitHub, choose a name for the app and confirm these permissions and events.") {
+				<div class="flex flex-col gap-4 text-sm">
+					<ul id="app-permissions" class="flex flex-col gap-2">
+						for _, p := range appPermissions {
+							<li data-permission={ p.Name } class="flex flex-col">
+								<span><span class="font-mono">{ p.Name }</span><span class="text-muted-foreground">{ ": " + p.Access }</span></span>
+								<span data-why class="text-xs text-muted-foreground">{ p.Why }</span>
+							</li>
+						}
+					</ul>
+					<ul id="app-events" class="flex flex-col gap-2 border-t pt-4">
+						for _, e := range appEvents {
+							<li data-event={ e.Name } class="flex flex-col">
+								<span><span class="font-mono">{ e.Name }</span><span class="text-muted-foreground">{ " events" }</span></span>
+								<span data-why class="text-xs text-muted-foreground">{ e.Why }</span>
+							</li>
+						}
+					</ul>
+				</div>
+				<form id="github-manifest" method="post" action={ templ.SafeURL(page.action) }>
+					<input type="hidden" name="manifest" value={ page.manifest }/>
+					@setupActions("/setup?step=github", "setup-back") {
+						<ui-button type="submit" class="contents">
+							<button type="submit" class={ ui.Button(ui.Primary, ui.Regular) }>
+								Continue to GitHub
+								@ui.Icon(ui.IconExternal, "")
+							</button>
+						</ui-button>
 					}
-				</ul>
-				<ul id="app-events" class="flex flex-col gap-2 border-t pt-4">
-					for _, e := range appEvents {
-						<li data-event={ e.Name } class="flex flex-col">
-							<span><span class="font-mono">{ e.Name }</span><span class="text-muted-foreground">{ " events" }</span></span>
-							<span data-why class="text-xs text-muted-foreground">{ e.Why }</span>
-						</li>
-					}
-				</ul>
-			</div>
-			<form id="github-manifest" method="post" action={ templ.SafeURL(page.action) }>
-				<input type="hidden" name="manifest" value={ page.manifest }/>
-				@setupActions("/setup?step=github", "setup-back") {
-					<ui-button type="submit" class="contents">
-						<button type="submit" class={ ui.Button(ui.Primary, ui.Regular) }>
-							Continue to GitHub
-							@ui.Icon(ui.IconExternal, "")
-						</button>
-					</ui-button>
-				}
-			</form>
-		}
+				</form>
+			}
+		</div>
 	}
 }

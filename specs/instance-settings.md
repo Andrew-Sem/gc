@@ -1,8 +1,8 @@
 # Settings
 
 This contract details the instance level of scenarios 4 and 5 of the [PRD](prd.md): the settings
-dialog, where the operator sees and changes what setup saved. For now it holds the GitHub App, the
-OpenAI key, and the OpenAI Base URL. Model, reasoning, and prompt come later.
+dialog, where the operator sees and changes what setup saved. It holds the GitHub App, the
+OpenAI key, the OpenAI Base URL, the model, and the reasoning effort. Prompt comes later.
 
 ## Why
 
@@ -22,8 +22,16 @@ becomes `https://proxy.example:8317/v1`. An empty value stays empty.
 **Valid URL** — empty, or an absolute `http` or `https` URL with a host and without credentials,
 a query, or a fragment. A `?` or a `#` with nothing after it counts as a query or a fragment.
 
-**Value in effect** — the OpenAI Base URL in the latest `SettingsChanged`, or empty when the
-journal has none.
+**Value in effect** — the OpenAI Base URL, model, and reasoning effort in the latest
+`SettingsChanged`, or empty when the journal has none.
+
+**Model** — an optional model ID for Codex. Empty means `gc`'s default (`gpt-6.2-sol`). Surrounding
+whitespace is removed on save; a non-empty value has no whitespace, no control characters, and no
+leading `-`.
+
+**Reasoning effort** — an optional reasoning effort for Codex: empty (Codex's default), `none`,
+`minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. Surrounding whitespace is removed and case is
+lowered on save.
 
 **Account button** — `#account` at the bottom of the sidebar: the first letter of the login,
 uppercased, in `[data-avatar]`, then the login.
@@ -73,6 +81,23 @@ when only the avatar is visible.
 INSTANCE-1.1.10. Before its settings arrive, `#settings-body` has an `aria-live="polite"` message
 "Loading settings…".
 
+INSTANCE-1.1.11. `#openai-settings` has the field `model` (`#settings-model`), filled with the
+model in effect, with the placeholder "gpt-6.2-sol", linked to `datalist#model-options`, and
+referencing the hint `#settings-model-hint` ("Choose a suggestion or enter a model ID, or leave
+blank to use gpt-6.2-sol.") with `aria-describedby`.
+
+INSTANCE-1.1.12. `datalist#model-options` loads `GET /settings/models` through htmx. That route
+asks the OpenAI endpoint in effect (`<base>/models` with the saved key as a Bearer token, without
+following redirects) and answers 200 with `datalist#model-options` holding one `option` per unique
+non-empty model `id` in `data`, sorted by ID. When OpenAI fails or returns unreadable JSON, the
+list is empty and the field still takes any ID. Loading it writes no facts.
+
+INSTANCE-1.1.13. `#openai-settings` has the select `reasoning` (`#settings-reasoning`) with
+options `""` ("Default"), `none` ("None"), `minimal` ("Minimal"), `low` ("Low"), `medium`
+("Medium"), `high` ("High"), `xhigh` ("Extra high"), and `max` ("Max"), with the reasoning effort
+in effect selected, referencing the hint `#settings-reasoning-hint` ("How hard the model reasons,
+or Default to let Codex choose.") with `aria-describedby`.
+
 #### INSTANCE-1.2. Saving
 
 INSTANCE-1.2.1. Saving a valid base URL without a key writes `SettingsChanged` with the normalized
@@ -106,6 +131,25 @@ INSTANCE-1.2.9. A 502 marks neither field invalid.
 INSTANCE-1.2.8. After a failed save with a new key, the key field is empty and its hint says
 "Re-enter the new key to replace the saved key."
 
+INSTANCE-1.2.10. Saving a valid model or reasoning effort writes `SettingsChanged` carrying the
+normalized OpenAI Base URL, model, and reasoning effort and the time of saving, without checking
+OpenAI when no key is given. If none of the three values changed, no `SettingsChanged` is written.
+Fields omitted from `POST /settings` keep their values in effect.
+
+INSTANCE-1.2.11. Saving an empty model or reasoning effort when one is in effect writes
+`SettingsChanged` with that field empty: Codex then uses `gc`'s default model (`gpt-6.2-sol`) or
+Codex's default reasoning effort.
+
+INSTANCE-1.2.12. Saving a model with whitespace, control characters, or a leading `-` saves
+nothing, asks nothing, and shows in `#openai-settings [role="alert"]` and `#settings-model-error`
+the error "Enter a model ID without spaces or a leading hyphen" (response 422), keeping the
+submitted values and marking only `#settings-model` invalid.
+
+INSTANCE-1.2.13. Saving a reasoning effort outside the allowed values saves nothing, asks nothing,
+and shows in `#openai-settings [role="alert"]` and `#settings-reasoning-error` the error "Choose
+one of: none, minimal, low, medium, high, xhigh, max, or leave default" (response 422), keeping the
+submitted values and marking only `#settings-reasoning` invalid.
+
 ### INSTANCE-2. Using the setting
 
 #### INSTANCE-2.1. The snapshot
@@ -116,3 +160,7 @@ on a run request alike.
 INSTANCE-2.1.2. The run that an approval starts gives the agent the value from that approval.
 A setting saved while the run works changes nothing for it; the next decision carries the new
 value.
+
+INSTANCE-2.1.3. `AdmissionApproved` and the agent's task carry the model and reasoning effort in
+effect at the decision the same way as the OpenAI Base URL, at a wake-up and on a run request
+alike; a change saved while a run works applies only to later decisions.
