@@ -5,9 +5,10 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 run=$(cd "$1" && pwd)
 family=$2
+prompt=$(cat "$here/review-prompt.md") || exit 1
+prompt=${prompt//RUN_DIR/"$run"}
 cp "$here/review-checklist.md" "$run/review-checklist.md"
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/gc-review-XXXXXX")
-prompt=$(sed "s#RUN_DIR#$run#" "$here/review-prompt.md")
 arm=$(cat "$run/arm" 2>/dev/null || echo C)
 if [ "$arm" = D ]; then
   prompt="$prompt
