@@ -5,6 +5,10 @@
 # then reviewed by a Codex and a Claude reviewer while the next attempt runs. SOURCE names
 # another source commit than HEAD.
 set -uo pipefail
+if [ "$#" -lt 2 ]; then
+  echo "Usage: $0 <series-name> <agent> [<agent> ...]" >&2
+  exit 2
+fi
 here=$(cd "$(dirname "$0")" && pwd)
 name=$1; shift
 source=$(git -C "$here" rev-parse "${SOURCE:-HEAD}")
