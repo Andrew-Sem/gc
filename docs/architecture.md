@@ -57,10 +57,9 @@ including `ExpectBodyWithout` for secrets, stay in the framework. The project sc
 reused directly. Common fluent methods return the generic scenario, so a scenario chain starts
 with project setup such as `GivenGitHubSees` and ends with project checks passed to `Expect`.
 
-Fact comparison keeps the existing Go equality semantics. Current project facts are immutable,
-comparable value structs. The journal copies its slice on read, not an arbitrary nested object
-graph. Supporting mutable or non-comparable facts requires a separate decision on copying and
-equality; this extraction does not introduce deep copying or serialization.
+`ExpectFacts` compares facts structurally and in order. It compares `time.Time` values,
+including nested timestamps, by instant using `Time.Equal`. The journal copies the facts
+slice on read. Nested values still share their underlying data.
 
 When rebuilding this project, retain `framework`, `specs`, and `ui`, including their checks and
 integration contract. Reimplement `internal` and `cmd/gc`. htmx and its response rules live in
